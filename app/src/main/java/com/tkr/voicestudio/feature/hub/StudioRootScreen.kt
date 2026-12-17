@@ -13,7 +13,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,8 +30,10 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +74,7 @@ import com.tkr.voicestudio.core.service.AudioJobCoordinator
 import com.tkr.voicestudio.core.ui.theme.LocalStudioColors
 import com.tkr.voicestudio.feature.workspace.WorkspaceScreen
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 enum class HubTab(val label: String, val icon: ImageVector) {
     PROJECTS("Projects", Icons.Rounded.Folder),
@@ -89,16 +92,20 @@ fun StudioRootScreen(
     settingsViewModel: SettingsViewModel = viewModel()
 ) {
     val studio = LocalStudioColors.current
+    val scope = rememberCoroutineScope()
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    var currentTab by remember { mutableStateOf(HubTab.PROJECTS) }
+    val tabs = HubTab.entries
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
+    val currentTab = tabs[pagerState.currentPage]
+
     var activeUtilityTool by remember { mutableStateOf<UtilityToolId?>(null) }
     var activeWorkspaceProjectId by remember { mutableStateOf<String?>(null) }
 
     var showNewProjectSheet by remember { mutableStateOf(false) }
     var filterMenuExpanded by remember { mutableStateOf(false) }
 
-    // Home Exit Guard ("Tap again to exit" for 2000ms)
     var showExitPrompt by remember { mutableStateOf(false) }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
 
@@ -108,6 +115,12 @@ fun StudioRootScreen(
     val backgroundJob by AudioJobCoordinator.state.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(pagerState.currentPage) {
+        if (tabs[pagerState.currentPage] != HubTab.UTILITIES && activeUtilityTool != null) {
+            utilitiesViewModel.pauseQuickCutPlayer()
+        }
+    }
 
     LaunchedEffect(hubState.statusMessage) {
         hubState.statusMessage?.let { msg ->
@@ -138,22 +151,17 @@ fun StudioRootScreen(
     // === MANDATORY DETERMINISTIC BACK-STACK RULES ===
     BackHandler(enabled = true) {
         when {
-            // 1. Overlays First
             showNewProjectSheet -> showNewProjectSheet = false
             filterMenuExpanded -> filterMenuExpanded = false
             hubState.managingCompleted != null -> hubViewModel.closeCompletedManageSheet()
-
-            // 2. Parent Return
             activeWorkspaceProjectId != null -> activeWorkspaceProjectId = null
             currentTab == HubTab.UTILITIES && activeUtilityTool != null -> {
                 utilitiesViewModel.pauseQuickCutPlayer()
                 activeUtilityTool = null
             }
-
-            // 3. Home Fallback
-            currentTab != HubTab.PROJECTS -> currentTab = HubTab.PROJECTS
-
-            // 4. Home Exit Guard (2000ms window)
+            currentTab != HubTab.PROJECTS -> {
+                scope.launch { pagerState.animateScrollToPage(0) }
+            }
             else -> {
                 val now = System.currentTimeMillis()
                 if (showExitPrompt && (now - lastBackPressMs) <= 2000L) {
@@ -172,31 +180,51 @@ fun StudioRootScreen(
             .background(studio.bg)
     ) {
         if (activeWorkspaceProjectId != null) {
-            // Layer 2: Dedicated Full-Screen Workspace Route (hides Layer 1 nav chrome)
             WorkspaceScreen(
                 projectId = activeWorkspaceProjectId!!,
                 onBack = { activeWorkspaceProjectId = null }
             )
         } else {
-            // Layer 1: Top-Level Dedicated Pages
-            when (currentTab) {
-                HubTab.PROJECTS -> ProjectsHomeScreen(
-                    viewModel = hubViewModel,
-                    filterMenuExpanded = filterMenuExpanded,
-                    onFilterMenuExpandedChange = { filterMenuExpanded = it },
-                    onOpenWorkspace = { projectId -> activeWorkspaceProjectId = projectId }
-                )
-                HubTab.UTILITIES -> UtilitiesScreen(
-                    viewModel = utilitiesViewModel,
-                    activeTool = activeUtilityTool,
-                    onSelectTool = { activeUtilityTool = it },
-                    onOpenProjectInWorkspace = { projectId ->
-                        activeUtilityTool = null
-                        activeWorkspaceProjectId = projectId
-                    }
-                )
-                HubTab.SETTINGS -> SettingsScreen(
-                    viewModel = settingsViewModel
+            // Swipeable Top-Level Hub Pager (disabled only inside Utility sub-page so Waveform drag doesn't conflict)
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = activeUtilityTool == null,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                when (tabs[page]) {
+                    HubTab.PROJECTS -> ProjectsHomeScreen(
+                        viewModel = hubViewModel,
+                        filterMenuExpanded = filterMenuExpanded,
+                        onFilterMenuExpandedChange = { filterMenuExpanded = it },
+                        onOpenWorkspace = { projectId -> activeWorkspaceProjectId = projectId }
+                    )
+                    HubTab.UTILITIES -> UtilitiesScreen(
+                        viewModel = utilitiesViewModel,
+                        activeTool = activeUtilityTool,
+                        onSelectTool = { activeUtilityTool = it },
+                        onOpenProjectInWorkspace = { projectId ->
+                            activeUtilityTool = null
+                            activeWorkspaceProjectId = projectId
+                        }
+                    )
+                    HubTab.SETTINGS -> SettingsScreen(
+                        viewModel = settingsViewModel
+                    )
+                }
+            }
+
+            // Top Status-Bar Gradient Scrim on Utilities & Settings so scrolling content never overlaps status icons
+            if (currentTab != HubTab.PROJECTS) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(statusTop + 26.dp)
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(studio.bg, studio.bg.copy(alpha = 0.92f), Color.Transparent)
+                            )
+                        )
                 )
             }
 
@@ -208,7 +236,7 @@ fun StudioRootScreen(
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, studio.bg.copy(alpha = 0.88f), studio.bg)
+                            colors = listOf(Color.Transparent, studio.bg.copy(alpha = 0.90f), studio.bg)
                         )
                     )
             )
@@ -225,15 +253,14 @@ fun StudioRootScreen(
                 FloatingIslandNavBar(
                     currentTab = currentTab,
                     onSelectTab = { selected ->
-                        if (selected != HubTab.UTILITIES && activeUtilityTool != null) {
-                            utilitiesViewModel.pauseQuickCutPlayer()
+                        val idx = tabs.indexOf(selected)
+                        if (idx >= 0) {
+                            scope.launch { pagerState.animateScrollToPage(idx) }
                         }
-                        currentTab = selected
                     },
                     modifier = Modifier.weight(1f)
                 )
 
-                // Detached Circular + FAB (52dp) in Primary Accent
                 Surface(
                     onClick = { showNewProjectSheet = true },
                     modifier = Modifier.size(52.dp),
@@ -252,7 +279,7 @@ fun StudioRootScreen(
                 }
             }
 
-            // Floating Confirm Exit Prompt ("Tap again to exit", centered above Island Dock)
+            // Floating Confirm Exit Prompt
             AnimatedVisibility(
                 visible = showExitPrompt,
                 enter = fadeIn(tween(220, easing = StudioEase)) +
@@ -286,7 +313,7 @@ fun StudioRootScreen(
             exit = fadeOut(tween(200)) + slideOutVertically { -it },
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 42.dp, start = 16.dp, end = 16.dp)
+                .padding(top = statusTop + 10.dp, start = 16.dp, end = 16.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -325,10 +352,7 @@ fun StudioRootScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     if (backgroundJob.indeterminate) {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = studio.acc
-                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = studio.acc)
                     } else {
                         LinearProgressIndicator(
                             progress = { backgroundJob.progress.coerceIn(0f, 1f) },
@@ -340,7 +364,6 @@ fun StudioRootScreen(
             }
         }
 
-        // Shared Snackbar Host positioned above Floating Island Dock
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
@@ -354,7 +377,7 @@ fun StudioRootScreen(
             viewModel = hubViewModel,
             onDismiss = { showNewProjectSheet = false },
             onProjectCreated = { createdId ->
-                currentTab = HubTab.PROJECTS
+                scope.launch { pagerState.scrollToPage(0) }
                 activeWorkspaceProjectId = createdId
             }
         )
@@ -372,20 +395,19 @@ private fun FloatingIslandNavBar(
     val selectedIdx = tabs.indexOf(currentTab).coerceAtLeast(0)
 
     Surface(
-        modifier = modifier.height(58.dp),
+        modifier = modifier.height(56.dp),
         shape = RoundedCornerShape(999.dp),
         color = studio.pill,
         border = BorderStroke(1.dp, studio.out),
         shadowElevation = 6.dp
     ) {
-        // Measure bounded width FIRST before applying horizontalScroll to inner Box
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(4.dp)
         ) {
             val safeWidth = if (constraints.hasBoundedWidth) maxWidth else 270.dp
-            val itemWidth = maxOf(safeWidth / tabs.size, 84.dp)
+            val itemWidth = safeWidth / tabs.size
             val pillOffsetX by animateDpAsState(
                 targetValue = itemWidth * selectedIdx,
                 animationSpec = tween(durationMillis = 260, easing = StudioEase),
@@ -394,71 +416,66 @@ private fun FloatingIslandNavBar(
 
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .horizontalScroll(rememberScrollState())
+                    .offset(x = pillOffsetX)
+                    .width(itemWidth)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(studio.accContainer)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // Animated Sliding Active Pill
-                Box(
-                    modifier = Modifier
-                        .offset(x = pillOffsetX)
-                        .width(itemWidth)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(studio.accContainer)
-                )
+                tabs.forEach { tab ->
+                    val isSelected = tab == currentTab
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (isSelected) 1.15f else 1.0f,
+                        animationSpec = tween(durationMillis = 260, easing = StudioEase),
+                        label = "navIconScale_${tab.name}"
+                    )
+                    val iconLiftY by animateDpAsState(
+                        targetValue = if (isSelected) (-1).dp else 0.dp,
+                        animationSpec = tween(durationMillis = 260, easing = StudioEase),
+                        label = "navIconLift_${tab.name}"
+                    )
 
-                Row(
-                    modifier = Modifier.fillMaxHeight(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    tabs.forEach { tab ->
-                        val isSelected = tab == currentTab
-                        val iconScale by animateFloatAsState(
-                            targetValue = if (isSelected) 1.18f else 1.0f,
-                            animationSpec = tween(durationMillis = 260, easing = StudioEase),
-                            label = "navIconScale_${tab.name}"
-                        )
-                        val iconLiftY by animateDpAsState(
-                            targetValue = if (isSelected) (-1).dp else 0.dp,
-                            animationSpec = tween(durationMillis = 260, easing = StudioEase),
-                            label = "navIconLift_${tab.name}"
-                        )
-
-                        Row(
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onSelectTab(tab) }
+                            )
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = if (isSelected) studio.acc else studio.txt2,
                             modifier = Modifier
-                                .width(itemWidth)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = { onSelectTab(tab) }
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.label,
-                                tint = if (isSelected) studio.acc else studio.txt2,
-                                modifier = Modifier
-                                    .size(19.dp)
-                                    .graphicsLayer {
-                                        scaleX = iconScale
-                                        scaleY = iconScale
-                                        translationY = iconLiftY.toPx()
-                                    }
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (isSelected) studio.acc else studio.txt2,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                                .size(17.dp)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                    translationY = iconLiftY.toPx()
+                                }
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (isSelected) studio.acc else studio.txt2,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
