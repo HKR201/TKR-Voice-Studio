@@ -141,10 +141,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     settingsStore.saveCachedGeminiModels(models)
                     val current = settingsStore.getSnapshot().geminiModel
                     if (current !in models) {
-                        val preferred = models.firstOrNull { it.contains("flash") } ?: models.first()
+                        val preferred = models.firstOrNull { it.contains("flash-lite") }
+                            ?: models.firstOrNull { it.contains("flash") }
+                            ?: models.first()
                         settingsStore.setGeminiModel(preferred)
                     }
-                    _statusMessage.value = "Live Gemini Models (${models.size}) ခု ဆွဲယူပြီးပါပြီ။"
+                    _statusMessage.value = "Audio-ready Gemini Models (${models.size}) ခု ဆွဲယူပြီးပါပြီ။"
                 }
             }.onFailure { err ->
                 _statusMessage.value = err.message ?: "Model list ဆွဲမရပါ။"
@@ -177,6 +179,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setRecordingDefaults(bitDepth: Int, preferUnprocessed: Boolean) {
         viewModelScope.launch { settingsStore.setRecordingDefaults(bitDepth, preferUnprocessed) }
+    }
+
+    fun setRecordingGainDb(gainDb: Float) {
+        viewModelScope.launch { settingsStore.setRecordingGainDb(gainDb) }
     }
 
     fun setSilenceDefaults(thresholdDb: Float, minDurationSec: Float, keepGapSec: Float) {
