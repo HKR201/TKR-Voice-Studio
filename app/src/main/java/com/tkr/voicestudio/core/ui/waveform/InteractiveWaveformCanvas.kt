@@ -94,10 +94,10 @@ private enum class ActiveDragTarget {
 
 /**
  * Zero-dependency Interactive Waveform Canvas:
- * - Auto visual peak normalization (up to 16x) + perceptual curve so raw UNPROCESSED mic audio
- *   renders as crisp, tall studio waveform bars instead of a flat dot line
- * - Fixed centered Red Playhead with clean ruler clearance
- * - Single-finger scrub, tap-to-seek/region select, pinch-to-zoom, draggable In/Out handles
+ * - Fires onInteractionStart immediately on touch-down (so playback pauses instantly)
+ * - Auto visual peak normalization (up to 16x) + perceptual curve
+ * - When onSelectionChange != null, renders draggable In/Out handles;
+ *   when onSelectionChange == null, renders selectionRange as a read-only visual highlight
  */
 @Composable
 fun InteractiveWaveformCanvas(
@@ -111,6 +111,7 @@ fun InteractiveWaveformCanvas(
     height: Dp = 96.dp,
     minDpPerSecond: Float = 18f,
     maxDpPerSecond: Float = 240f,
+    onInteractionStart: (() -> Unit)? = null,
     onPlayheadScrub: (Double) -> Unit,
     onZoomChange: (Float) -> Unit,
     onSelectionChange: ((WaveformSelectionRange) -> Unit)? = null,
@@ -126,6 +127,7 @@ fun InteractiveWaveformCanvas(
     val currentSelection by rememberUpdatedState(selectionRange)
     val currentOverlays by rememberUpdatedState(overlays)
     val currentDuration by rememberUpdatedState(peakData?.durationSec ?: 0.0)
+    val currentOnTouchStart by rememberUpdatedState(onInteractionStart)
     val currentOnScrub by rememberUpdatedState(onPlayheadScrub)
     val currentOnZoom by rememberUpdatedState(onZoomChange)
     val currentOnSelection by rememberUpdatedState(onSelectionChange)
@@ -133,7 +135,6 @@ fun InteractiveWaveformCanvas(
 
     var lastHapticBucket by remember { mutableFloatStateOf(-1f) }
 
-    // Auto-normalize visual waveform gain from peakData so quiet UNPROCESSED recordings look vivid
     val visualGain = remember(peakData) {
         val sample = peakData?.coarsePeaks
         if (sample == null || sample.isEmpty()) {
@@ -186,6 +187,9 @@ fun InteractiveWaveformCanvas(
 
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        // Instantly pause playback on touch-down
+                        currentOnTouchStart?.invoke()
+
                         val downPos = firstDown.position
                         val downTimeMs = System.currentTimeMillis()
                         val centerX = size.width / 2f
@@ -300,7 +304,7 @@ fun InteractiveWaveformCanvas(
             val visibleStartSec = playheadSec - (centerX / pxPerSec)
             val visibleEndSec = playheadSec + (centerX / pxPerSec)
 
-            // 1. Subtle horizontal center axis line
+            // 1. Horizontal center axis
             drawLine(
                 color = palette.centerLineColor,
                 start = Offset(0f, waveCenterY),
@@ -308,7 +312,7 @@ fun InteractiveWaveformCanvas(
                 strokeWidth = 1.dp.toPx()
             )
 
-            // 2. Time Ruler Ticks & Tabular Labels
+            // 2. Time Ruler Ticks & Labels
             val tickStepSec = when {
                 dpPerSecond >= 140f -> 0.5
                 dpPerSecond >= 75f -> 1.0
@@ -337,7 +341,7 @@ fun InteractiveWaveformCanvas(
                 t += tickStepSec
             }
 
-            // 3. Multi-Resolution LOD Studio Waveform Bars (Normalized + Perceptual Curve)
+            // 3. Multi-Resolution LOD Studio Waveform Bars
             val (rate, peaks) = peakData.selectLevel(dpPerSecond)
             if (peaks.isNotEmpty()) {
                 val startIdx = max(0, floor(visibleStartSec * rate).toInt())
@@ -397,7 +401,6 @@ fun InteractiveWaveformCanvas(
                     topLeft = Offset(leftX, waveTop),
                     size = Size(width, waveHeight)
                 )
-
                 drawRect(
                     color = border,
                     topLeft = Offset(leftX, waveTop),
@@ -419,7 +422,7 @@ fun InteractiveWaveformCanvas(
                 }
             }
 
-            // 5. Interactive In/Out Selection Window + Draggable Pill Handles
+            // 5. Selection Highlight (Read-Only when onSelectionChange == null; Draggable Handles when editable)
             if (selectionRange != null && selectionRange.endSec > selectionRange.startSec) {
                 val startX = centerX + ((selectionRange.startSec - playheadSec) * pxPerSec).toFloat()
                 val endX = centerX + ((selectionRange.endSec - playheadSec) * pxPerSec).toFloat()
@@ -431,46 +434,55 @@ fun InteractiveWaveformCanvas(
                         topLeft = Offset(clampedLeft, waveTop),
                         size = Size(clampedRight - clampedLeft, waveHeight)
                     )
-                }
-
-                val handleW = 10.dp.toPx()
-                val handleH = 28.dp.toPx()
-                val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f)
-
-                if (startX in -handleW..(canvasWidth + handleW)) {
-                    drawLine(
+                    // Subtle top highlight bar
+                    drawRect(
                         color = palette.selectionHandleColor,
-                        start = Offset(startX, waveTop),
-                        end = Offset(startX, waveBottom),
-                        strokeWidth = 2.dp.toPx(),
-                        pathEffect = dash
-                    )
-                    drawRoundRect(
-                        color = palette.selectionHandleColor,
-                        topLeft = Offset(startX - handleW / 2f, waveCenterY - handleH / 2f),
-                        size = Size(handleW, handleH),
-                        cornerRadius = CornerRadius(handleW / 2f, handleW / 2f)
+                        topLeft = Offset(clampedLeft, waveTop),
+                        size = Size(clampedRight - clampedLeft, 2.dp.toPx())
                     )
                 }
 
-                if (endX in -handleW..(canvasWidth + handleW)) {
-                    drawLine(
-                        color = palette.selectionHandleColor,
-                        start = Offset(endX, waveTop),
-                        end = Offset(endX, waveBottom),
-                        strokeWidth = 2.dp.toPx(),
-                        pathEffect = dash
-                    )
-                    drawRoundRect(
-                        color = palette.selectionHandleColor,
-                        topLeft = Offset(endX - handleW / 2f, waveCenterY - handleH / 2f),
-                        size = Size(handleW, handleH),
-                        cornerRadius = CornerRadius(handleW / 2f, handleW / 2f)
-                    )
+                val isEditable = onSelectionChange != null
+                if (isEditable) {
+                    val handleW = 10.dp.toPx()
+                    val handleH = 28.dp.toPx()
+                    val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f)
+
+                    if (startX in -handleW..(canvasWidth + handleW)) {
+                        drawLine(
+                            color = palette.selectionHandleColor,
+                            start = Offset(startX, waveTop),
+                            end = Offset(startX, waveBottom),
+                            strokeWidth = 2.dp.toPx(),
+                            pathEffect = dash
+                        )
+                        drawRoundRect(
+                            color = palette.selectionHandleColor,
+                            topLeft = Offset(startX - handleW / 2f, waveCenterY - handleH / 2f),
+                            size = Size(handleW, handleH),
+                            cornerRadius = CornerRadius(handleW / 2f, handleW / 2f)
+                        )
+                    }
+
+                    if (endX in -handleW..(canvasWidth + handleW)) {
+                        drawLine(
+                            color = palette.selectionHandleColor,
+                            start = Offset(endX, waveTop),
+                            end = Offset(endX, waveBottom),
+                            strokeWidth = 2.dp.toPx(),
+                            pathEffect = dash
+                        )
+                        drawRoundRect(
+                            color = palette.selectionHandleColor,
+                            topLeft = Offset(endX - handleW / 2f, waveCenterY - handleH / 2f),
+                            size = Size(handleW, handleH),
+                            cornerRadius = CornerRadius(handleW / 2f, handleW / 2f)
+                        )
+                    }
                 }
             }
 
-            // 6. Fixed Centered Red Playhead (starts cleanly below ruler text)
+            // 6. Fixed Centered Red Playhead
             drawLine(
                 color = palette.playheadRed,
                 start = Offset(centerX, waveTop - 2.dp.toPx()),
