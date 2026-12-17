@@ -1,9 +1,13 @@
-name: Build TKR Voice Studio APK
+name: Build TKR Voice Studio APK (Manual)
 
 on:
-  push:
-    branches: [ "main", "master" ]
   workflow_dispatch:
+    inputs:
+      build_note:
+        description: "Optional build note (e.g. Phase 1B test)"
+        required: false
+        default: "manual-build"
+        type: string
 
 jobs:
   build-apk:
