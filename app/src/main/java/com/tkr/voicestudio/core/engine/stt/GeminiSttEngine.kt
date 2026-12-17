@@ -117,7 +117,6 @@ class GeminiSttEngine(
                     }
                 }
 
-                // Prioritize practical STT models (flash-lite / flash / transcribe / pro) first
                 val prioritized = found.distinct().sortedWith(
                     compareBy<String> { modelSortTier(it) }.thenByDescending { it }
                 )
@@ -227,8 +226,7 @@ class GeminiSttEngine(
             val endpoint = "$baseHost/v1beta/models/$resolvedModel:generateContent?key=$cleanKey"
             val payloadStr = payload.toString()
 
-            var attempt = 0
-            while (true) {
+            for (attempt in 0..MAX_TRANSIENT_RETRIES) {
                 onStatus?.invoke(
                     if (attempt == 0) "Transcribing with $resolvedModel..."
                     else "Retrying $resolvedModel ($attempt/$MAX_TRANSIENT_RETRIES)..."
@@ -239,16 +237,14 @@ class GeminiSttEngine(
                     .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
                     .build()
 
+                var retryHttpCode: Int? = null
                 client.newCall(request).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
 
                     if (!resp.isSuccessful) {
                         val isTransient = resp.code == 503 || resp.code == 429 || resp.code == 500
                         if (isTransient && attempt < MAX_TRANSIENT_RETRIES) {
-                            attempt++
-                            val waitMs = attempt * 3000L
-                            onStatus?.invoke("Server busy (HTTP ${resp.code}), retrying in ${waitMs / 1000}s...")
-                            delay(waitMs)
+                            retryHttpCode = resp.code
                             return@use
                         }
 
@@ -282,7 +278,17 @@ class GeminiSttEngine(
 
                     return@withContext Result.success(cues)
                 }
+
+                if (retryHttpCode != null) {
+                    val waitMs = (attempt + 1) * 3000L
+                    onStatus?.invoke("Server busy (HTTP $retryHttpCode), retrying in ${waitMs / 1000}s...")
+                    delay(waitMs)
+                }
             }
+
+            Result.failure(
+                SttEngineException("$resolvedModel လက်ရှိလူသုံးများနေပါသည်။ ခဏနေမှပြန်စမ်းပါ။")
+            )
         } catch (e: IOException) {
             Result.failure(
                 SttEngineException("အင်တာနက်ချိတ်ဆက်မရပါ (${e.message})။ VPN ဖွင့်ထားခြင်း ရှိ/မရှိ စစ်ဆေးပါ။")
