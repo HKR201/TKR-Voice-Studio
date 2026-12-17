@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FirstPage
@@ -334,6 +333,7 @@ fun Stage1AudioPanel(
                                     cue = cue,
                                     isActive = isActive,
                                     onTap = {
+                                        viewModel.pauseMainPlayback()
                                         viewModel.scrubPlayhead(cue.startSec)
                                         viewModel.setSelectionRange(WaveformSelectionRange(cue.startSec, cue.endSec))
                                     },
@@ -366,7 +366,6 @@ fun Stage1AudioPanel(
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Row 1: Clean 1-line Tabular Timestamp + Cuts/Locks Count
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -385,7 +384,6 @@ fun Stage1AudioPanel(
                     )
                 }
 
-                // Contextual Precision / Region Action Row (never collides with timestamp)
                 if (state.selectedOverlayId != null || state.selectionRange != null) {
                     Row(
                         modifier = Modifier
@@ -420,7 +418,7 @@ fun Stage1AudioPanel(
                     }
                 }
 
-                // Row 2: Interactive Zoomable Studio Waveform (96dp)
+                // Interactive Zoomable Studio Waveform — auto-pauses immediately when touched
                 Box(modifier = Modifier.fillMaxWidth()) {
                     InteractiveWaveformCanvas(
                         peakData = state.waveformPeaks,
@@ -431,6 +429,7 @@ fun Stage1AudioPanel(
                         selectionRange = state.selectionRange,
                         palette = waveformPalette,
                         height = 96.dp,
+                        onInteractionStart = viewModel::pauseMainPlayback,
                         onPlayheadScrub = viewModel::scrubPlayhead,
                         onZoomChange = viewModel::setZoom,
                         onSelectionChange = viewModel::setSelectionRange,
@@ -449,7 +448,6 @@ fun Stage1AudioPanel(
                     }
                 }
 
-                // Row 3: Thumb Action Row (Zoom · Play/Pause · In/Out · Cut · Lock)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
