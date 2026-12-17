@@ -283,8 +283,9 @@ class WorkspaceViewModel(
         viewModelScope.launch {
             combine(
                 projectFlow,
-                repo.scriptDao.observeScriptDocument(projectId)
-            ) { p, doc -> p to doc }.collectLatest { (project, doc) ->
+                repo.scriptDao.observeScriptDocument(projectId),
+                repo.scriptDao.observeScriptBlocks(projectId)
+            ) { p, doc, blocks -> Triple(p, doc, blocks) }.collectLatest { (project, doc, blocks) ->
                 if (!initialTopViewSynced && project != null) {
                     initialTopViewSynced = true
                     _recorderTopView.value = if (project.hasScript) {
@@ -292,8 +293,9 @@ class WorkspaceViewModel(
                     } else {
                         RecorderTopView.LIVE_METER
                     }
-                    if (doc != null) {
-                        _activeBlockIndex.value = doc.activeBlockIndex.coerceAtLeast(0)
+                    if (doc != null && blocks.isNotEmpty()) {
+                        val savedIdx = doc.activeBlockIndex.coerceIn(0, blocks.lastIndex)
+                        _activeBlockIndex.value = resolveNearestSpokenIndex(blocks, savedIdx)
                     }
                 }
             }
@@ -336,6 +338,39 @@ class WorkspaceViewModel(
                 }
             }
         }
+    }
+
+    fun isHeadingBlock(block: ScriptBlockEntity): Boolean {
+        return block.parsedCuesJson.contains("\"HEADING\"")
+    }
+
+    private fun resolveNearestSpokenIndex(blocks: List<ScriptBlockEntity>, preferredIndex: Int): Int {
+        if (blocks.isEmpty()) return 0
+        val idx = preferredIndex.coerceIn(0, blocks.lastIndex)
+        if (!isHeadingBlock(blocks[idx])) return idx
+        for (i in (idx + 1)..blocks.lastIndex) {
+            if (!isHeadingBlock(blocks[i])) return i
+        }
+        for (i in (idx - 1) downTo 0) {
+            if (!isHeadingBlock(blocks[i])) return i
+        }
+        return idx
+    }
+
+    fun hasPrevSpokenBlock(blocks: List<ScriptBlockEntity>, currentIndex: Int): Boolean {
+        if (blocks.isEmpty()) return false
+        for (i in (currentIndex - 1) downTo 0) {
+            if (!isHeadingBlock(blocks[i])) return true
+        }
+        return false
+    }
+
+    fun hasNextSpokenBlock(blocks: List<ScriptBlockEntity>, currentIndex: Int): Boolean {
+        if (blocks.isEmpty()) return false
+        for (i in (currentIndex + 1)..blocks.lastIndex) {
+            if (!isHeadingBlock(blocks[i])) return true
+        }
+        return false
     }
 
     private fun resolveAsset(
@@ -431,15 +466,34 @@ class WorkspaceViewModel(
     fun setActiveBlockIndex(index: Int) {
         val blocks = uiState.value.scriptBlocks
         if (blocks.isEmpty()) return
-        val clamped = index.coerceIn(0, blocks.lastIndex)
-        _activeBlockIndex.value = clamped
+        val target = resolveNearestSpokenIndex(blocks, index)
+        _activeBlockIndex.value = target
         viewModelScope.launch {
-            repo.scriptDao.updateActiveBlockIndex(projectId, clamped)
+            repo.scriptDao.updateActiveBlockIndex(projectId, target)
         }
     }
 
-    fun jumpToPrevBlock() = setActiveBlockIndex(_activeBlockIndex.value - 1)
-    fun jumpToNextBlock() = setActiveBlockIndex(_activeBlockIndex.value + 1)
+    fun jumpToPrevBlock() {
+        val blocks = uiState.value.scriptBlocks
+        if (blocks.isEmpty()) return
+        for (i in (_activeBlockIndex.value - 1) downTo 0) {
+            if (!isHeadingBlock(blocks[i])) {
+                setActiveBlockIndex(i)
+                return
+            }
+        }
+    }
+
+    fun jumpToNextBlock() {
+        val blocks = uiState.value.scriptBlocks
+        if (blocks.isEmpty()) return
+        for (i in (_activeBlockIndex.value + 1)..blocks.lastIndex) {
+            if (!isHeadingBlock(blocks[i])) {
+                setActiveBlockIndex(i)
+                return
+            }
+        }
+    }
 
     fun jumpToAnchorKey(anchorKey: String?) {
         if (anchorKey.isNullOrBlank()) return
@@ -482,7 +536,7 @@ class WorkspaceViewModel(
                 )
             }
             repo.saveParsedScript(projectId, cleaned, fileName, entities)
-            _activeBlockIndex.value = 0
+            _activeBlockIndex.value = resolveNearestSpokenIndex(entities, 0)
             _recorderTopView.value = RecorderTopView.SCRIPT
             _statusMessage.value = ".md Director Script (${entities.size} blocks) ထည့်သွင်းပြီးပါပြီ။"
         }
@@ -508,10 +562,7 @@ class WorkspaceViewModel(
 
     fun startRecordingTake() {
         if (meterState.value.isRecording) return
-        if (_pendingTake.value != null) {
-            _statusMessage.value = "အရင် Take ကို Save / Mark / Delete အရင်ရွေးပေးပါ။"
-            return
-        }
+        if (_pendingTake.value != null) return
         viewModelScope.launch {
             mainPlayer.pause()
             takePreviewPlayer.pause()
@@ -538,20 +589,45 @@ class WorkspaceViewModel(
             val res = recorder.stopRecording()
             res.onSuccess { recorded ->
                 _pendingTake.value = recorded
+                takePreviewPlayer.loadFile(recorded.file, initialPositionSec = 0.0, autoPlay = false)
             }.onFailure { err ->
                 _statusMessage.value = err.message ?: "Recording သိမ်းမရပါ။"
             }
         }
     }
 
+    fun togglePlayPendingTake() {
+        val pending = _pendingTake.value ?: return
+        if (!pending.file.exists()) return
+        mainPlayer.pause()
+        _previewingTakeId.value = null
+        if (takePreviewPlayer.state.value.loadedFilePath != pending.file.absolutePath) {
+            takePreviewPlayer.loadFile(pending.file, initialPositionSec = 0.0, autoPlay = true)
+        } else {
+            takePreviewPlayer.togglePlayPause()
+        }
+    }
+
+    fun skipPendingTakeBy(deltaSec: Double) {
+        val pending = _pendingTake.value ?: return
+        if (!pending.file.exists()) return
+        if (takePreviewPlayer.state.value.loadedFilePath != pending.file.absolutePath) {
+            takePreviewPlayer.loadFile(pending.file, initialPositionSec = 0.0, autoPlay = false)
+        }
+        val cur = takePreviewPlayer.state.value.positionSec
+        val dur = max(pending.durationSec, takePreviewPlayer.state.value.durationSec)
+        val target = (cur + deltaSec).coerceIn(0.0, max(0.0, dur))
+        takePreviewPlayer.seekToSec(target)
+    }
+
     fun decidePendingTake(action: String) {
         val pending = _pendingTake.value ?: return
+        takePreviewPlayer.pause()
         viewModelScope.launch {
             when (action) {
                 "DELETE" -> {
                     withContext(Dispatchers.IO) { pending.file.delete() }
                     _pendingTake.value = null
-                    _statusMessage.value = "Take ကို ဖျက်ပြီးပါပြီ။"
                 }
                 TakeStatus.SAVED_GREEN, TakeStatus.MARKED_ORANGE -> {
                     val blocks = uiState.value.scriptBlocks
@@ -574,7 +650,6 @@ class WorkspaceViewModel(
                             repo.takeDao.deleteTakeById(retake.targetTake.id)
                             withContext(Dispatchers.IO) { File(retake.targetTake.filePath).delete() }
                             repo.saveTake(replacement)
-                            _statusMessage.value = "Retake ဖြင့် အစားထိုးသိမ်းပြီးပါပြီ။"
                         } else {
                             val nextOrder = repo.takeDao.getNextOrderIndex(projectId)
                             val marked = TakeItemEntity(
@@ -589,7 +664,6 @@ class WorkspaceViewModel(
                                 replacesTakeId = retake.targetTake.id
                             )
                             repo.saveTake(marked)
-                            _statusMessage.value = "A/B ယှဉ်နားထောင်ရန် Mark (Amber) အဖြစ်သိမ်းပြီးပါပြီ။"
                         }
                         _retakeState.value = null
                     } else {
@@ -605,11 +679,6 @@ class WorkspaceViewModel(
                             endAnchorId = currentAnchor
                         )
                         repo.saveTake(take)
-                        _statusMessage.value = if (action == TakeStatus.SAVED_GREEN) {
-                            "Saved Take #${nextOrder + 1} (Green)"
-                        } else {
-                            "Marked Take #${nextOrder + 1} (Amber)"
-                        }
                     }
                     _pendingTake.value = null
                 }
@@ -623,7 +692,7 @@ class WorkspaceViewModel(
         val endAnchor = take.endAnchorId ?: startAnchor
         val startIdx = blocks.indexOfFirst { it.anchorKey == startAnchor }
         if (startIdx >= 0) {
-            _activeBlockIndex.value = startIdx
+            _activeBlockIndex.value = resolveNearestSpokenIndex(blocks, startIdx)
         }
         _retakeState.value = RetakeState(
             targetTake = take,
@@ -722,7 +791,6 @@ class WorkspaceViewModel(
                 repo.projectDao.updateActiveMode(projectId, WorkspaceMode.STAGE1_AUDIO)
                 withContext(Dispatchers.Main) {
                     mainPlayer.setSkipCutsEnabled(true)
-                    _statusMessage.value = "Raw Master ဖန်တီးပြီး Stage 1 သို့ ပို့လိုက်ပါပြီ။"
                 }
             } else {
                 withContext(Dispatchers.Main) {
@@ -752,6 +820,8 @@ class WorkspaceViewModel(
 
     fun scrubPlayhead(sec: Double) = mainPlayer.seekToSec(sec)
     fun toggleMainPlayPause() = mainPlayer.togglePlayPause()
+    fun pauseMainPlayback() = mainPlayer.pause()
+
     fun pauseAllPlayback() {
         mainPlayer.pause()
         takePreviewPlayer.pause()
@@ -852,12 +922,10 @@ class WorkspaceViewModel(
         }
     }
 
+    // Silent visual-only feedback (no obstructive snackbar popup)
     fun addCutFromSelection() {
-        val sel = _selectionRange.value
-        if (sel == null || sel.endSec <= sel.startSec + 0.04) {
-            _statusMessage.value = "Cut လုပ်ရန် Waveform ပေါ်တွင် In/Out အပိုင်းကို အရင်ရွေးပေးပါ။"
-            return
-        }
+        val sel = _selectionRange.value ?: return
+        if (sel.endSec <= sel.startSec + 0.04) return
         val role = uiState.value.project?.activeAssetRole ?: AudioAssetRole.RAW_MASTER
         pushUndoSnapshot()
         viewModelScope.launch {
@@ -872,16 +940,13 @@ class WorkspaceViewModel(
                 )
             )
             _selectionRange.value = null
-            _statusMessage.value = "Red Cut Region မှတ်ပြီးပါပြီ (Play လုပ်လျှင် အလိုအလျောက်ကျော်ဖွင့်မည်)။"
         }
     }
 
+    // Silent visual-only feedback (no obstructive snackbar popup)
     fun addLockFromSelection() {
-        val sel = _selectionRange.value
-        if (sel == null || sel.endSec <= sel.startSec + 0.04) {
-            _statusMessage.value = "Pause Lock ခတ်ရန် In/Out အပိုင်းကို အရင်ရွေးပေးပါ။"
-            return
-        }
+        val sel = _selectionRange.value ?: return
+        if (sel.endSec <= sel.startSec + 0.04) return
         val role = uiState.value.project?.activeAssetRole ?: AudioAssetRole.RAW_MASTER
         pushUndoSnapshot()
         viewModelScope.launch {
@@ -896,7 +961,6 @@ class WorkspaceViewModel(
                 )
             )
             _selectionRange.value = null
-            _statusMessage.value = "Green Pause Lock ခတ်ပြီးပါပြီ (Auto-Silence မဖြတ်တော့ပါ)။"
         }
     }
 
@@ -947,6 +1011,7 @@ class WorkspaceViewModel(
         }
     }
 
+    // Silent visual-only toggle on waveform (shows snackbar only on actual failure)
     fun toggleSilenceEdgeTrim() {
         val project = uiState.value.project ?: return
         val nextEnabled = !project.silenceEdgeEnabled
@@ -963,16 +1028,12 @@ class WorkspaceViewModel(
                     minDurSec = project.silenceMinDurationSec,
                     keepGapSec = project.silenceKeepGapSec
                 )
-                _statusMessage.value = "Silence-Edge Trim ပိတ်ပြီးပါပြီ။"
             }
             return
         }
 
         val activeFile = uiState.value.activeAudioAsset?.filePath?.let { File(it) }
-        if (activeFile == null || !activeFile.exists()) {
-            _statusMessage.value = "Silence စစ်ရန် Audio ဖိုင် မရှိသေးပါ။"
-            return
-        }
+        if (activeFile == null || !activeFile.exists()) return
 
         pushUndoSnapshot()
         AudioJobCoordinator.launchProtectedJob(
@@ -1016,9 +1077,6 @@ class WorkspaceViewModel(
                     minDurSec = project.silenceMinDurationSec,
                     keepGapSec = project.silenceKeepGapSec
                 )
-                withContext(Dispatchers.Main) {
-                    _statusMessage.value = "Silence-Edge: ${entities.size} နေရာ မှတ်သားပြီးပါပြီ (Lock များကို ကာကွယ်ထားသည်)။"
-                }
             }.onFailure { err ->
                 withContext(Dispatchers.Main) {
                     _statusMessage.value = err.message ?: "Silence detection မအောင်မြင်ပါ။"
@@ -1357,7 +1415,7 @@ class WorkspaceViewModel(
                 )
                 withContext(Dispatchers.Main) {
                     _statusMessage.value = if (dlRes.success) {
-                        "Export ပြီး (Adobe Enhance အတွက်): ${dlRes.displayPath}"
+                        "Export ပြီး: ${dlRes.displayPath}"
                     } else {
                         "Export မအောင်မြင်ပါ: ${dlRes.errorMessage}"
                     }
