@@ -140,7 +140,6 @@ fun RecorderModeContent(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // === FIXED-HEIGHT SLIM CONTEXT STRIP (40dp) ===
         RecorderContextStrip(
             state = state,
             meter = meter,
@@ -150,7 +149,6 @@ fun RecorderModeContent(
             onOpenScriptImport = { showPasteScriptDialog = true }
         )
 
-        // === TOP HALF: FLEXIBLE DISPLAY SLOT ===
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -213,7 +211,6 @@ fun RecorderModeContent(
             }
         }
 
-        // === BOTTOM HALF: THUMB-ZONE MAIN CONTROL DECK (24dp top corners) ===
         RecorderControlDeck(
             meter = meter,
             hasScript = state.scriptBlocks.isNotEmpty(),
@@ -311,7 +308,7 @@ private fun RecorderContextStrip(
             FilterChip(
                 selected = false,
                 onClick = onCancelRetake,
-                label = { Text("Cancel Retake", style = MaterialTheme.typography.labelSmall) },
+                label = { Text("Cancel Retake", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.Close, null, modifier = Modifier.size(14.dp)) }
             )
         } else {
@@ -320,7 +317,7 @@ private fun RecorderContextStrip(
                 FilterChip(
                     selected = isAuto,
                     onClick = onToggleScrollMode,
-                    label = { Text(if (isAuto) "Auto Scroll" else "Manual", style = MaterialTheme.typography.labelSmall) },
+                    label = { Text(if (isAuto) "Auto Scroll" else "Manual", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = studio.accContainer,
                         selectedLabelColor = studio.acc
@@ -331,7 +328,7 @@ private fun RecorderContextStrip(
             FilterChip(
                 selected = state.recorderTopView == RecorderTopView.SCRIPT,
                 onClick = { onSelectTopView(RecorderTopView.SCRIPT) },
-                label = { Text(".md Script", style = MaterialTheme.typography.labelSmall) },
+                label = { Text(".md Script", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.Description, null, modifier = Modifier.size(14.dp)) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = studio.accContainer,
@@ -342,7 +339,7 @@ private fun RecorderContextStrip(
             FilterChip(
                 selected = state.recorderTopView == RecorderTopView.LIVE_METER,
                 onClick = { onSelectTopView(RecorderTopView.LIVE_METER) },
-                label = { Text("Live Meter", style = MaterialTheme.typography.labelSmall) },
+                label = { Text("Live Meter", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.GraphicEq, null, modifier = Modifier.size(14.dp)) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = studio.accContainer,
@@ -353,7 +350,7 @@ private fun RecorderContextStrip(
             FilterChip(
                 selected = state.recorderTopView == RecorderTopView.TAKES,
                 onClick = { onSelectTopView(RecorderTopView.TAKES) },
-                label = { Text("Takes (${state.takes.size})", style = MaterialTheme.typography.labelSmall) },
+                label = { Text("Takes (${state.takes.size})", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.Layers, null, modifier = Modifier.size(14.dp)) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = studio.accContainer,
@@ -364,7 +361,7 @@ private fun RecorderContextStrip(
             FilterChip(
                 selected = false,
                 onClick = onOpenScriptImport,
-                label = { Text("Edit .md", style = MaterialTheme.typography.labelSmall) }
+                label = { Text("Edit .md", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
             )
 
             Surface(
@@ -376,6 +373,8 @@ private fun RecorderContextStrip(
                     text = "48kHz ${meter.actualBitDepth}b RAW",
                     style = MaterialTheme.typography.labelSmall,
                     color = studio.txt2,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                 )
             }
@@ -404,7 +403,6 @@ private fun TeleprompterDisplayCard(
         }
     }
 
-    // Smooth auto-scroll advance while recording in AUTO mode
     LaunchedEffect(scrollMode, autoScrollSpeed, isRecording, activeIndex) {
         if (scrollMode == ScriptScrollMode.AUTO && isRecording && activeIndex < blocks.lastIndex) {
             val charCount = blocks[activeIndex].displayText.length.coerceAtLeast(25)
@@ -609,7 +607,6 @@ private fun LiveMeterDisplayCard(
                 }
             }
 
-            // 36-Bar Live Scrolling Audio Level Meter
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -656,7 +653,7 @@ private fun LiveMeterDisplayCard(
                         onClick = onAddScript,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
-                        Text("Add .md Script", style = MaterialTheme.typography.labelSmall)
+                        Text("Add .md Script", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -721,7 +718,6 @@ private fun TakeStackDisplayCard(
                                     .padding(end = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // Semantic Green/Amber Left Border Indicator
                                 Box(
                                     modifier = Modifier
                                         .width(5.dp)
@@ -813,7 +809,6 @@ private fun TakeStackDisplayCard(
                     }
                 }
 
-                // Direct Stitch to Stage 1 Bar (15ms Crossfade)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -823,6 +818,7 @@ private fun TakeStackDisplayCard(
                     Button(
                         onClick = onStitchSavedToStage1,
                         enabled = savedCount > 0,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = studio.saveGreen)
                     ) {
@@ -831,15 +827,16 @@ private fun TakeStackDisplayCard(
                             style = MaterialTheme.typography.labelLarge,
                             color = if (studio.isDark) Color(0xFF0A261A) else Color.White,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                     if (takes.size > savedCount) {
                         OutlinedButton(
                             onClick = onStitchAllToStage1,
-                            contentPadding = PaddingValues(horizontal = 12.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                         ) {
-                            Text("All (${takes.size})", style = MaterialTheme.typography.labelMedium)
+                            Text("All (${takes.size})", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -881,7 +878,7 @@ private fun RecorderControlDeck(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Fixed 1-line Status / Tabular Timer
@@ -921,20 +918,23 @@ private fun RecorderControlDeck(
                 )
             }
 
-            // Row 1: Prev · ● Record / ■ Stop · Next
+            // Row 1: Prev · ● Record / ■ Stop · Next (clean single-line buttons)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
                     onClick = onPrevBlock,
                     enabled = hasScript && activeBlockIndex > 0,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.width(104.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
                 ) {
                     Icon(Icons.Rounded.ChevronLeft, null, modifier = Modifier.size(18.dp))
-                    Text("Prev")
+                    Text("Prev", maxLines = 1, softWrap = false)
                 }
 
                 Surface(
@@ -944,7 +944,7 @@ private fun RecorderControlDeck(
                     color = if (hasPending) studio.out else studio.cutRed,
                     shadowElevation = if (hasPending) 0.dp else 4.dp,
                     modifier = Modifier
-                        .size(68.dp)
+                        .size(66.dp)
                         .graphicsLayer {
                             scaleX = recordScale
                             scaleY = recordScale
@@ -955,7 +955,7 @@ private fun RecorderControlDeck(
                             imageVector = if (meter.isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
                             contentDescription = if (meter.isRecording) "Stop Recording" else "Record",
                             tint = if (studio.isDark) Color(0xFF2B0A0A) else Color.White,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(28.dp)
                         )
                     }
                 }
@@ -964,48 +964,73 @@ private fun RecorderControlDeck(
                     onClick = onNextBlock,
                     enabled = hasScript && activeBlockIndex < totalBlocks - 1,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.width(104.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
                 ) {
-                    Text("Next")
+                    Text("Next", maxLines = 1, softWrap = false)
                     Icon(Icons.Rounded.ChevronRight, null, modifier = Modifier.size(18.dp))
                 }
             }
 
-            // Row 2: Zero-Lag Instant Decision Deck (Delete · Save [Green] · Mark [Amber])
+            // Row 2: Zero-Lag Decision Deck (Delete · Save [Green] · Mark [Amber])
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
                     onClick = onDeletePending,
                     enabled = hasPending,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
                 ) {
-                    Icon(Icons.Rounded.DeleteOutline, null, tint = if (hasPending) studio.cutRed else studio.txt2, modifier = Modifier.size(18.dp))
+                    Icon(
+                        Icons.Rounded.DeleteOutline,
+                        null,
+                        tint = if (hasPending) studio.cutRed else studio.txt2,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Spacer(Modifier.width(4.dp))
-                    Text("Delete", color = if (hasPending) studio.cutRed else studio.txt2)
+                    Text(
+                        text = "Delete",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        color = if (hasPending) studio.cutRed else studio.txt2
+                    )
                 }
 
                 Button(
                     onClick = onSavePendingGreen,
                     enabled = hasPending,
                     shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = studio.saveGreen,
                         disabledContainerColor = studio.out
                     ),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
                 ) {
                     Icon(
                         Icons.Rounded.Check,
                         null,
                         tint = if (hasPending) (if (studio.isDark) Color(0xFF0A261A) else Color.White) else studio.txt2,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
                         text = if (retakeState != null) "Replace" else "Save",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         color = if (hasPending) (if (studio.isDark) Color(0xFF0A261A) else Color.White) else studio.txt2
                     )
                 }
@@ -1014,21 +1039,28 @@ private fun RecorderControlDeck(
                     onClick = onMarkPendingAmber,
                     enabled = hasPending,
                     shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = studio.markAmber,
                         disabledContainerColor = studio.out
                     ),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
                 ) {
                     Icon(
                         Icons.Rounded.Bookmark,
                         null,
                         tint = if (hasPending) (if (studio.isDark) Color(0xFF2B1800) else Color.White) else studio.txt2,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
                         text = "Mark",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         color = if (hasPending) (if (studio.isDark) Color(0xFF2B1800) else Color.White) else studio.txt2
                     )
                 }
