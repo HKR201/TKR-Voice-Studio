@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_note:
-        description: "Optional build note (e.g. Phase 1B test)"
+        description: "Optional build note (e.g. Phase 4 build)"
         required: false
         default: "manual-build"
         type: string
@@ -16,6 +16,9 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+
+      - name: Check Root Files
+        run: ls -la && echo "--- settings check ---" && ls -la settings* || true
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
