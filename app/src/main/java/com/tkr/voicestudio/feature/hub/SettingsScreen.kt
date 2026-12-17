@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -58,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tkr.voicestudio.core.ui.theme.FontScalePreset
 import com.tkr.voicestudio.core.ui.theme.LocalStudioColors
@@ -117,7 +119,7 @@ fun SettingsScreen(
             .background(studio.bg)
             .verticalScroll(rememberScrollState())
             .padding(
-                top = statusBarTop + 16.dp,
+                top = statusBarTop + 18.dp,
                 bottom = 128.dp,
                 start = 16.dp,
                 end = 16.dp
@@ -165,7 +167,7 @@ fun SettingsScreen(
             OutlinedTextField(
                 value = googleCloudKeyInput,
                 onValueChange = { googleCloudKeyInput = it },
-                label = { Text("Google Cloud STT API Key (Stage 2 Provider B)") },
+                label = { Text("Google Cloud STT API Key") },
                 singleLine = true,
                 visualTransformation = if (showGoogleKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
@@ -187,6 +189,7 @@ fun SettingsScreen(
                     onClick = {
                         viewModel.saveApiCredentials(geminiKeyInput, proxyUrlInput, googleCloudKeyInput)
                     },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(containerColor = studio.acc)
                 ) {
@@ -194,6 +197,9 @@ fun SettingsScreen(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = "Save Vault",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         color = if (studio.isDark) Color(0xFF141B38) else Color.White
                     )
                 }
@@ -201,6 +207,7 @@ fun SettingsScreen(
                 OutlinedButton(
                     onClick = { viewModel.fetchLiveGeminiModels(geminiKeyInput, proxyUrlInput) },
                     enabled = !state.isFetchingModels,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     if (state.isFetchingModels) {
@@ -209,11 +216,16 @@ fun SettingsScreen(
                         Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
                     }
                     Spacer(Modifier.width(6.dp))
-                    Text("Fetch Models", maxLines = 1)
+                    Text(
+                        text = "Fetch Models",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = "Active Gemini Model (${state.settings.geminiModel})",
                 style = MaterialTheme.typography.labelMedium,
@@ -227,7 +239,14 @@ fun SettingsScreen(
                     FilterChip(
                         selected = state.settings.geminiModel == modelId,
                         onClick = { viewModel.selectGeminiModel(modelId) },
-                        label = { Text(modelId, style = MaterialTheme.typography.labelSmall) },
+                        label = {
+                            Text(
+                                text = modelId,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = studio.accContainer,
                             selectedLabelColor = studio.acc
@@ -241,24 +260,30 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.labelMedium,
                 color = studio.txt2
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 FilterChip(
                     selected = state.settings.defaultSttProvider == StudioSettings.STT_PROVIDER_GEMINI,
                     onClick = { viewModel.setDefaultSttProvider(StudioSettings.STT_PROVIDER_GEMINI) },
-                    label = { Text("Gemini STT") }
+                    label = { Text("Gemini STT", maxLines = 1, softWrap = false) }
                 )
                 FilterChip(
                     selected = state.settings.defaultSttProvider == StudioSettings.STT_PROVIDER_GOOGLE_CLOUD,
                     onClick = { viewModel.setDefaultSttProvider(StudioSettings.STT_PROVIDER_GOOGLE_CLOUD) },
-                    label = { Text("Google Cloud STT") }
+                    label = { Text("Google Cloud STT", maxLines = 1, softWrap = false) }
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 listOf("my" to "Burmese (my)", "en" to "English (en)", "auto" to "Auto").forEach { (code, label) ->
                     FilterChip(
                         selected = state.settings.defaultSttLanguage == code,
                         onClick = { viewModel.setDefaultSttLanguage(code) },
-                        label = { Text(label) }
+                        label = { Text(label, maxLines = 1, softWrap = false) }
                     )
                 }
             }
@@ -273,7 +298,7 @@ fun SettingsScreen(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Prefer UNPROCESSED Mic", style = MaterialTheme.typography.bodyMedium, color = studio.txt)
@@ -291,22 +316,21 @@ fun SettingsScreen(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("48kHz PCM WAV Bit Depth", style = MaterialTheme.typography.bodyMedium, color = studio.txt)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     FilterChip(
                         selected = state.settings.recordingBitDepth == 16,
                         onClick = { viewModel.setRecordingDefaults(16, state.settings.preferUnprocessedMic) },
-                        label = { Text("16-bit") }
+                        label = { Text("16-bit (Standard)", maxLines = 1, softWrap = false) }
                     )
                     FilterChip(
                         selected = state.settings.recordingBitDepth == 24,
                         onClick = { viewModel.setRecordingDefaults(24, state.settings.preferUnprocessedMic) },
-                        label = { Text("24-bit") }
+                        label = { Text("24-bit (Studio)", maxLines = 1, softWrap = false) }
                     )
                 }
             }
@@ -314,7 +338,7 @@ fun SettingsScreen(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Keep Raw Takes on Complete", style = MaterialTheme.typography.bodyMedium, color = studio.txt)
@@ -326,7 +350,6 @@ fun SettingsScreen(
                 )
             }
 
-            // Silence Threshold dB
             Column {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Silence Threshold", style = MaterialTheme.typography.bodySmall, color = studio.txt2)
@@ -344,7 +367,6 @@ fun SettingsScreen(
                 )
             }
 
-            // Min Silence Duration
             Column {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Min Silence Duration", style = MaterialTheme.typography.bodySmall, color = studio.txt2)
@@ -362,7 +384,6 @@ fun SettingsScreen(
                 )
             }
 
-            // Keep Gap Buffer
             Column {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Silence Keep-Gap Buffer", style = MaterialTheme.typography.bodySmall, color = studio.txt2)
@@ -388,7 +409,10 @@ fun SettingsScreen(
             icon = Icons.Rounded.Palette
         ) {
             Text("Theme Mode", style = MaterialTheme.typography.labelMedium, color = studio.txt2)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 ThemeMode.entries.forEach { mode ->
                     val label = when (mode) {
                         ThemeMode.SYSTEM -> "Auto"
@@ -398,7 +422,7 @@ fun SettingsScreen(
                     FilterChip(
                         selected = state.settings.themeMode == mode,
                         onClick = { viewModel.setThemeMode(mode) },
-                        label = { Text(label) },
+                        label = { Text(label, maxLines = 1, softWrap = false) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = studio.accContainer,
                             selectedLabelColor = studio.acc
@@ -408,12 +432,15 @@ fun SettingsScreen(
             }
 
             Text("Text Size Scale", style = MaterialTheme.typography.labelMedium, color = studio.txt2)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 FontScalePreset.entries.forEach { preset ->
                     FilterChip(
                         selected = state.settings.fontScalePreset == preset,
                         onClick = { viewModel.setFontScalePreset(preset) },
-                        label = { Text("${preset.label} (${preset.scale}x)") },
+                        label = { Text("${preset.label} (${preset.scale}x)", maxLines = 1, softWrap = false) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = studio.accContainer,
                             selectedLabelColor = studio.acc
@@ -434,19 +461,20 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Internal Studio Storage", style = MaterialTheme.typography.bodyMedium, color = studio.txt)
-                    Text(
-                        text = state.totalStorageMb,
-                        style = StudioTextStyles.tabularTimerLarge,
-                        color = studio.acc
-                    )
-                }
-                OutlinedButton(onClick = viewModel::clearUtilityTempCache) {
-                    Icon(Icons.Rounded.CleaningServices, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Clear Utility Cache")
-                }
+                Text("Internal Studio Storage", style = MaterialTheme.typography.bodyMedium, color = studio.txt)
+                Text(
+                    text = state.totalStorageMb,
+                    style = StudioTextStyles.tabularTimerLarge,
+                    color = studio.acc
+                )
+            }
+            OutlinedButton(
+                onClick = viewModel::clearUtilityTempCache,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.CleaningServices, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Clear Utility Cache", maxLines = 1, softWrap = false)
             }
         }
     }
@@ -476,7 +504,7 @@ private fun SettingsSectionCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(icon, null, tint = studio.acc, modifier = Modifier.size(20.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(title, style = MaterialTheme.typography.titleMedium, color = studio.txt)
                     Text(subtitle, style = MaterialTheme.typography.bodySmall, color = studio.txt2)
                 }
