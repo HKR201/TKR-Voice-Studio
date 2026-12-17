@@ -26,7 +26,8 @@ data class StudioSettings(
     val defaultSilenceMinDurationSec: Float = 0.28f,
     val defaultSilenceKeepGapSec: Float = 0.15f,
     val recordingBitDepth: Int = 16,
-    val preferUnprocessedMic: Boolean = true,
+    val preferUnprocessedMic: Boolean = false,
+    val recordingGainDb: Float = 0f,
     val keepRawTakesByDefault: Boolean = false
 ) {
     companion object {
@@ -41,10 +42,6 @@ data class StudioSettings(
     }
 }
 
-/**
- * Persists loaded internal file paths for standalone Utilities so files survive
- * navigating away from a utility screen or restarting the app.
- */
 data class UtilityPersistentFiles(
     val quickCutPath: String = "",
     val mergePaths: List<String> = emptyList(),
@@ -67,9 +64,9 @@ class StudioSettingsStore(private val context: Context) {
         val DEFAULT_SILENCE_KEEP_GAP = floatPreferencesKey("default_silence_keep_gap")
         val RECORDING_BIT_DEPTH = intPreferencesKey("recording_bit_depth")
         val PREFER_UNPROCESSED_MIC = booleanPreferencesKey("prefer_unprocessed_mic")
+        val RECORDING_GAIN_DB = floatPreferencesKey("recording_gain_db")
         val KEEP_RAW_TAKES_DEFAULT = booleanPreferencesKey("keep_raw_takes_default")
 
-        // Persistent Utility tool file slots
         val UTIL_QUICK_CUT = stringPreferencesKey("util_quick_cut_path")
         val UTIL_MERGE_LIST = stringPreferencesKey("util_merge_paths")
         val UTIL_CONVERT = stringPreferencesKey("util_convert_path")
@@ -106,7 +103,8 @@ class StudioSettingsStore(private val context: Context) {
             defaultSilenceMinDurationSec = prefs[Keys.DEFAULT_SILENCE_MIN_DUR] ?: 0.28f,
             defaultSilenceKeepGapSec = prefs[Keys.DEFAULT_SILENCE_KEEP_GAP] ?: 0.15f,
             recordingBitDepth = prefs[Keys.RECORDING_BIT_DEPTH] ?: 16,
-            preferUnprocessedMic = prefs[Keys.PREFER_UNPROCESSED_MIC] ?: true,
+            preferUnprocessedMic = prefs[Keys.PREFER_UNPROCESSED_MIC] ?: false,
+            recordingGainDb = (prefs[Keys.RECORDING_GAIN_DB] ?: 0f).coerceIn(0f, 24f),
             keepRawTakesByDefault = prefs[Keys.KEEP_RAW_TAKES_DEFAULT] ?: false
         )
     }
@@ -165,10 +163,19 @@ class StudioSettingsStore(private val context: Context) {
         }
     }
 
-    suspend fun setRecordingDefaults(bitDepth: Int, preferUnprocessed: Boolean) {
+    suspend fun setRecordingDefaults(bitDepth: Int, preferUnprocessed: Boolean, gainDb: Float? = null) {
         context.studioDataStore.edit {
             it[Keys.RECORDING_BIT_DEPTH] = if (bitDepth == 24) 24 else 16
             it[Keys.PREFER_UNPROCESSED_MIC] = preferUnprocessed
+            if (gainDb != null) {
+                it[Keys.RECORDING_GAIN_DB] = gainDb.coerceIn(0f, 24f)
+            }
+        }
+    }
+
+    suspend fun setRecordingGainDb(gainDb: Float) {
+        context.studioDataStore.edit {
+            it[Keys.RECORDING_GAIN_DB] = gainDb.coerceIn(0f, 24f)
         }
     }
 
@@ -176,7 +183,6 @@ class StudioSettingsStore(private val context: Context) {
         context.studioDataStore.edit { it[Keys.KEEP_RAW_TAKES_DEFAULT] = keep }
     }
 
-    // === PERSISTENT UTILITY LOADED FILE SETTERS ===
     suspend fun setUtilityQuickCutPath(path: String) {
         context.studioDataStore.edit { it[Keys.UTIL_QUICK_CUT] = path }
     }
