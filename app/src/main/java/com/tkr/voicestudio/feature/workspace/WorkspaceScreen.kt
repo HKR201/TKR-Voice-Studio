@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -28,6 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.UploadFile
@@ -42,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -68,15 +72,6 @@ import com.tkr.voicestudio.core.ui.theme.LocalStudioColors
 import com.tkr.voicestudio.data.local.db.AudioAssetRole
 import com.tkr.voicestudio.data.local.db.WorkspaceMode
 
-/**
- * Layer 2 Dedicated Full-Screen Unified Split-Stage Workspace.
- * Shares exact vertical skeleton across Recorder, Stage 1 Audio, and Stage 2 SRT:
- * 1. Persistent Workspace Header (Back · Title · Raw/Enhanced Toggle · Export Pill)
- * 2. Horizontal-Scroll Mode Row with right-edge fade mask
- * 3. Fixed-Height Slim Context Strip (40dp)
- * 4. Top Flexible Display Slot
- * 5. Bottom Thumb-Zone Control Deck
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WorkspaceScreen(
@@ -95,6 +90,7 @@ fun WorkspaceScreen(
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     var showExportSheet by remember { mutableStateOf(false) }
+    var forceShowMenus by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val attachEnhancedLauncher = rememberLauncherForActivityResult(
@@ -107,9 +103,15 @@ fun WorkspaceScreen(
 
     LaunchedEffect(state.statusMessage) {
         state.statusMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
             viewModel.clearStatusMessage()
         }
+    }
+
+    // Reset manual menu override whenever paragraph changes so auto-hide/auto-show works smoothly
+    LaunchedEffect(state.activeBlockIndex) {
+        forceShowMenus = false
     }
 
     DisposableEffect(projectId) {
@@ -119,7 +121,6 @@ fun WorkspaceScreen(
         }
     }
 
-    // Mandatory Back-Stack Rules inside Workspace: Overlays / Retake sub-state first, then return to Projects Home
     BackHandler(enabled = true) {
         when {
             showExportSheet -> showExportSheet = false
@@ -135,6 +136,17 @@ fun WorkspaceScreen(
     val activeMode = state.project?.activeMode ?: WorkspaceMode.RECORDER
     val isEnhancedActive = state.project?.activeAssetRole == AudioAssetRole.ENHANCED_MASTER &&
         state.enhancedMasterAsset != null
+
+    // Auto-hide top Mode Row & Context Strip when reading a long paragraph in Recorder Teleprompter
+    val activeScriptBlock = state.scriptBlocks.getOrNull(state.activeBlockIndex)
+    val isLongParagraph = activeMode == WorkspaceMode.RECORDER &&
+        state.recorderTopView == RecorderTopView.SCRIPT &&
+        state.retakeState == null &&
+        activeScriptBlock != null &&
+        !viewModel.isHeadingBlock(activeScriptBlock) &&
+        (activeScriptBlock.displayText.length >= 165 || activeScriptBlock.displayText.count { it == '\n' } >= 3)
+
+    val autoHideChrome = isLongParagraph && !forceShowMenus
 
     Box(
         modifier = Modifier
@@ -170,7 +182,20 @@ fun WorkspaceScreen(
                     modifier = Modifier.weight(1f)
                 )
 
-                // Raw / Enhanced Toggle Badge
+                // Subtle toggle button only when on a long paragraph so user can reveal/hide menus anytime
+                if (isLongParagraph) {
+                    IconButton(
+                        onClick = { forceShowMenus = !forceShowMenus },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (autoHideChrome) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                            contentDescription = "Toggle Top Menus",
+                            tint = studio.acc
+                        )
+                    }
+                }
+
                 Surface(
                     onClick = viewModel::toggleRawEnhancedRole,
                     shape = RoundedCornerShape(999.dp),
@@ -185,11 +210,12 @@ fun WorkspaceScreen(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = if (isEnhancedActive) studio.saveGreen else studio.txt2,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
 
-                // Export Pill Button
                 Surface(
                     onClick = { showExportSheet = true },
                     shape = RoundedCornerShape(999.dp),
@@ -210,58 +236,61 @@ fun WorkspaceScreen(
                             text = "Export",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
                             color = if (studio.isDark) Color(0xFF141B38) else Color.White
                         )
                     }
                 }
             }
 
-            // === 2. HORIZONTAL-SCROLL MODE ROW WITH RIGHT-EDGE FADE MASK ===
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 2.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(start = 14.dp, end = 28.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    WorkspaceModeChip(
-                        selected = activeMode == WorkspaceMode.RECORDER,
-                        label = "Recorder",
-                        icon = Icons.Rounded.Mic,
-                        onClick = { viewModel.switchMode(WorkspaceMode.RECORDER) }
-                    )
-                    WorkspaceModeChip(
-                        selected = activeMode == WorkspaceMode.STAGE1_AUDIO,
-                        label = "Stage 1 Audio",
-                        icon = Icons.Rounded.ContentCut,
-                        onClick = { viewModel.switchMode(WorkspaceMode.STAGE1_AUDIO) }
-                    )
-                    WorkspaceModeChip(
-                        selected = activeMode == WorkspaceMode.STAGE2_SRT,
-                        label = "Stage 2 SRT",
-                        icon = Icons.Rounded.Subtitles,
-                        onClick = { viewModel.switchMode(WorkspaceMode.STAGE2_SRT) }
-                    )
-                }
-
-                // Right-edge fade mask
+            // === 2. HORIZONTAL-SCROLL MODE ROW (Auto-hides on long paragraphs) ===
+            AnimatedVisibility(visible = !autoHideChrome) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(24.dp)
-                        .height(38.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(Color.Transparent, studio.bg)
-                            )
+                        .fillMaxWidth()
+                        .padding(bottom = 2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 14.dp, end = 28.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        WorkspaceModeChip(
+                            selected = activeMode == WorkspaceMode.RECORDER,
+                            label = "Recorder",
+                            icon = Icons.Rounded.Mic,
+                            onClick = { viewModel.switchMode(WorkspaceMode.RECORDER) }
                         )
-                )
+                        WorkspaceModeChip(
+                            selected = activeMode == WorkspaceMode.STAGE1_AUDIO,
+                            label = "Stage 1 Audio",
+                            icon = Icons.Rounded.ContentCut,
+                            onClick = { viewModel.switchMode(WorkspaceMode.STAGE1_AUDIO) }
+                        )
+                        WorkspaceModeChip(
+                            selected = activeMode == WorkspaceMode.STAGE2_SRT,
+                            label = "Stage 2 SRT",
+                            icon = Icons.Rounded.Subtitles,
+                            onClick = { viewModel.switchMode(WorkspaceMode.STAGE2_SRT) }
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(24.dp)
+                            .height(38.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(Color.Transparent, studio.bg)
+                                )
+                            )
+                    )
+                }
             }
 
             // === 3–5. ACTIVE WORKSPACE MODE CONTENT ===
@@ -273,7 +302,8 @@ fun WorkspaceScreen(
                 when (activeMode) {
                     WorkspaceMode.RECORDER -> RecorderModeContent(
                         viewModel = viewModel,
-                        state = state
+                        state = state,
+                        hideContextStrip = autoHideChrome
                     )
                     WorkspaceMode.STAGE1_AUDIO -> Stage1AudioPanel(
                         viewModel = viewModel,
@@ -287,16 +317,29 @@ fun WorkspaceScreen(
             }
         }
 
-        // Workspace Snackbar Host
+        // App-Themed Top Floating Snackbar (never blocks bottom waveform controls)
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 16.dp, start = 16.dp, end = 16.dp)
-        )
+                .align(Alignment.TopCenter)
+                .padding(top = 56.dp, start = 16.dp, end = 16.dp)
+        ) { data ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = studio.pill,
+                border = BorderStroke(1.dp, studio.acc.copy(alpha = 0.45f)),
+                shadowElevation = 6.dp
+            ) {
+                Text(
+                    text = data.visuals.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = studio.txt,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                )
+            }
+        }
     }
 
-    // === UNIFIED EXPORT & ADOBE ENHANCE ROUND-TRIP SHEET ===
     if (showExportSheet) {
         val projectTitle = state.project?.title ?: "Project"
         ModalBottomSheet(
@@ -317,7 +360,6 @@ fun WorkspaceScreen(
                     color = studio.txt2
                 )
 
-                // Stage 1: External AI Enhance Round-Trip
                 Surface(
                     color = studio.surf,
                     shape = RoundedCornerShape(16.dp),
@@ -351,7 +393,7 @@ fun WorkspaceScreen(
                                 enabled = state.rawMasterAsset != null || state.activeAudioAsset != null,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Export Raw WAV", maxLines = 1)
+                                Text("Export Raw WAV", maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -361,7 +403,7 @@ fun WorkspaceScreen(
                                 enabled = state.rawMasterAsset != null || state.activeAudioAsset != null,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Export Raw MP3", maxLines = 1)
+                                Text("Export Raw MP3", maxLines = 1, softWrap = false)
                             }
                         }
                         Button(
@@ -385,6 +427,8 @@ fun WorkspaceScreen(
                                 } else {
                                     "Attach Enhanced Master Audio"
                                 },
+                                maxLines = 1,
+                                softWrap = false,
                                 color = if (studio.isDark) Color(0xFF0A261A) else Color.White
                             )
                         }
@@ -393,7 +437,6 @@ fun WorkspaceScreen(
 
                 HorizontalDivider(color = studio.out)
 
-                // Final Deliverables
                 Text(
                     text = "Final Project Export (${if (isEnhancedActive) "Enhanced Master" else "Raw Master"})",
                     style = MaterialTheme.typography.labelLarge,
@@ -415,6 +458,8 @@ fun WorkspaceScreen(
                     ) {
                         Text(
                             text = "MP3 (192k)",
+                            maxLines = 1,
+                            softWrap = false,
                             color = if (studio.isDark) Color(0xFF141B38) else Color.White
                         )
                     }
@@ -426,7 +471,7 @@ fun WorkspaceScreen(
                         enabled = state.activeAudioAsset != null,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("WAV (48k)")
+                        Text("WAV (48k)", maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = {
@@ -436,7 +481,7 @@ fun WorkspaceScreen(
                         enabled = state.stage2Cues.isNotEmpty(),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(".SRT")
+                        Text(".SRT", maxLines = 1, softWrap = false)
                     }
                 }
 
@@ -461,7 +506,9 @@ private fun WorkspaceModeChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false
             )
         },
         leadingIcon = { Icon(icon, null, modifier = Modifier.size(16.dp)) },
