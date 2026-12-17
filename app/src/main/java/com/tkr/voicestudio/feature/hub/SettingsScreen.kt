@@ -83,6 +83,7 @@ fun SettingsScreen(
     var showGeminiKey by remember { mutableStateOf(false) }
     var showGoogleKey by remember { mutableStateOf(false) }
 
+    var micGainDb by remember { mutableFloatStateOf(state.settings.recordingGainDb) }
     var silenceDb by remember { mutableFloatStateOf(state.settings.defaultSilenceThresholdDb) }
     var silenceMinDur by remember { mutableFloatStateOf(state.settings.defaultSilenceMinDurationSec) }
     var silenceKeepGap by remember { mutableFloatStateOf(state.settings.defaultSilenceKeepGapSec) }
@@ -100,10 +101,12 @@ fun SettingsScreen(
     }
 
     LaunchedEffect(
+        state.settings.recordingGainDb,
         state.settings.defaultSilenceThresholdDb,
         state.settings.defaultSilenceMinDurationSec,
         state.settings.defaultSilenceKeepGapSec
     ) {
+        micGainDb = state.settings.recordingGainDb
         silenceDb = state.settings.defaultSilenceThresholdDb
         silenceMinDur = state.settings.defaultSilenceMinDurationSec
         silenceKeepGap = state.settings.defaultSilenceKeepGapSec
@@ -235,7 +238,7 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                state.settings.cachedGeminiModels.take(10).forEach { modelId ->
+                state.settings.cachedGeminiModels.take(24).forEach { modelId ->
                     FilterChip(
                         selected = state.settings.geminiModel == modelId,
                         onClick = { viewModel.selectGeminiModel(modelId) },
@@ -303,7 +306,7 @@ fun SettingsScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Prefer UNPROCESSED Mic", style = MaterialTheme.typography.bodyMedium, color = studio.txt)
                     Text(
-                        "Disables hardware AGC/NS for Adobe Enhance clarity",
+                        "OFF = Standard MIC (loud like RecForge). ON = Raw quiet mic (use Gain Boost below).",
                         style = MaterialTheme.typography.bodySmall,
                         color = studio.txt2
                     )
@@ -313,6 +316,24 @@ fun SettingsScreen(
                     onCheckedChange = {
                         viewModel.setRecordingDefaults(state.settings.recordingBitDepth, it)
                     }
+                )
+            }
+
+            // Mic Input Gain Boost (+0 to +24 dB with soft-limiter)
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Mic Input Gain Boost", style = MaterialTheme.typography.bodySmall, color = studio.txt2)
+                    Text(
+                        text = String.format(Locale.US, "+%.0f dB", micGainDb),
+                        style = StudioTextStyles.tabularTimestamp,
+                        color = studio.acc
+                    )
+                }
+                Slider(
+                    value = micGainDb,
+                    onValueChange = { micGainDb = it },
+                    onValueChangeFinished = { viewModel.setRecordingGainDb(micGainDb) },
+                    valueRange = 0f..24f
                 )
             }
 
