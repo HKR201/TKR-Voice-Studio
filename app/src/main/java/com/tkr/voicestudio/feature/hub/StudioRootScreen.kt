@@ -46,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -124,19 +125,22 @@ fun StudioRootScreen(
 
     LaunchedEffect(hubState.statusMessage) {
         hubState.statusMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
             hubViewModel.clearStatusMessage()
         }
     }
     LaunchedEffect(utilitiesState.statusMessage) {
         utilitiesState.statusMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
             utilitiesViewModel.clearStatusMessage()
         }
     }
     LaunchedEffect(settingsState.statusMessage) {
         settingsState.statusMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
             settingsViewModel.clearStatusMessage()
         }
     }
@@ -148,7 +152,6 @@ fun StudioRootScreen(
         }
     }
 
-    // === MANDATORY DETERMINISTIC BACK-STACK RULES ===
     BackHandler(enabled = true) {
         when {
             showNewProjectSheet -> showNewProjectSheet = false
@@ -185,7 +188,6 @@ fun StudioRootScreen(
                 onBack = { activeWorkspaceProjectId = null }
             )
         } else {
-            // Swipeable Top-Level Hub Pager (disabled only inside Utility sub-page so Waveform drag doesn't conflict)
             HorizontalPager(
                 state = pagerState,
                 userScrollEnabled = activeUtilityTool == null,
@@ -213,7 +215,6 @@ fun StudioRootScreen(
                 }
             }
 
-            // Top Status-Bar Gradient Scrim on Utilities & Settings so scrolling content never overlaps status icons
             if (currentTab != HubTab.PROJECTS) {
                 Box(
                     modifier = Modifier
@@ -228,7 +229,6 @@ fun StudioRootScreen(
                 )
             }
 
-            // Bottom 96dp Gradient Scrim matching Canvas Color
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -241,7 +241,6 @@ fun StudioRootScreen(
                     )
             )
 
-            // Bottom Floating Island Dock (Island Nav Bar + Detached 52dp + FAB)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -279,7 +278,6 @@ fun StudioRootScreen(
                 }
             }
 
-            // Floating Confirm Exit Prompt
             AnimatedVisibility(
                 visible = showExitPrompt,
                 enter = fadeIn(tween(220, easing = StudioEase)) +
@@ -364,12 +362,27 @@ fun StudioRootScreen(
             }
         }
 
+        // App-Themed Hub Snackbar matching Studio Indigo Light/Dark
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = navBottom + 78.dp, start = 16.dp, end = 16.dp)
-        )
+                .padding(bottom = navBottom + 80.dp, start = 16.dp, end = 16.dp)
+        ) { data ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = studio.pill,
+                border = BorderStroke(1.dp, studio.acc.copy(alpha = 0.45f)),
+                shadowElevation = 6.dp
+            ) {
+                Text(
+                    text = data.visuals.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = studio.txt,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                )
+            }
+        }
     }
 
     if (showNewProjectSheet) {
