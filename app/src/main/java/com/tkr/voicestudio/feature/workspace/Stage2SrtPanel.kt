@@ -29,7 +29,11 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -65,7 +69,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.tkr.voicestudio.core.engine.stt.SrtParserEngine
 import com.tkr.voicestudio.core.ui.theme.LocalStudioColors
 import com.tkr.voicestudio.core.ui.theme.StudioTextStyles
@@ -75,6 +81,7 @@ import com.tkr.voicestudio.core.ui.waveform.WaveformSelectionRange
 import com.tkr.voicestudio.data.local.StudioSettings
 import com.tkr.voicestudio.data.local.db.AudioAssetRole
 import com.tkr.voicestudio.data.local.db.TranscriptCueEntity
+import kotlin.math.max
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,7 +94,11 @@ fun Stage2SrtPanel(
     val playback by viewModel.playbackState.collectAsState()
     val listState = rememberLazyListState()
 
-    var expandedCueId by remember { mutableStateOf<String?>(null) }
+    // 2-step interaction:
+    // - selectedCueId: highlights waveform centered at midpoint (read-only, handles hidden)
+    // - editingCueId: expands card into edit mode + unlocks waveform draggable handles
+    var selectedCueId by remember { mutableStateOf<String?>(null) }
+    var editingCueId by remember { mutableStateOf<String?>(null) }
     var showImportSrtDialog by remember { mutableStateOf(false) }
     var showSttProviderSheet by remember { mutableStateOf(false) }
 
@@ -110,14 +121,15 @@ fun Stage2SrtPanel(
         }
     }
 
-    LaunchedEffect(activeCueIndex) {
-        if (activeCueIndex >= 0 && activeCueIndex < state.stage2Cues.size && expandedCueId == null) {
-            listState.animateScrollToItem(index = activeCueIndex, scrollOffset = -50)
+    LaunchedEffect(activeCueIndex, playback.isPlaying) {
+        if (playback.isPlaying && editingCueId == null && activeCueIndex in state.stage2Cues.indices) {
+            listState.animateScrollToItem(index = activeCueIndex, scrollOffset = -40)
         }
     }
 
-    val expandedCueSelection = remember(expandedCueId, state.stage2Cues) {
-        state.stage2Cues.firstOrNull { it.id == expandedCueId }?.let {
+    val highlightedCueId = editingCueId ?: selectedCueId
+    val highlightedSelection = remember(highlightedCueId, state.stage2Cues) {
+        state.stage2Cues.firstOrNull { it.id == highlightedCueId }?.let {
             WaveformSelectionRange(it.startSec, it.endSec)
         }
     }
@@ -132,7 +144,7 @@ fun Stage2SrtPanel(
             cutBorderColor = studio.cutRed,
             lockFillColor = studio.saveGreen.copy(alpha = 0.25f),
             lockBorderColor = studio.saveGreen,
-            selectionFillColor = studio.acc.copy(alpha = 0.22f),
+            selectionFillColor = studio.acc.copy(alpha = 0.24f),
             selectionHandleColor = studio.acc,
             rulerTextColor = studio.txt2,
             centerLineColor = studio.out
@@ -154,14 +166,14 @@ fun Stage2SrtPanel(
                 selected = false,
                 onClick = viewModel::runStage2SrtGeneration,
                 enabled = state.activeAudioAsset != null,
-                label = { Text("Generate SRT", style = MaterialTheme.typography.labelSmall) },
+                label = { Text("Generate SRT", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(14.dp)) }
             )
 
             FilterChip(
                 selected = true,
                 onClick = { showSttProviderSheet = true },
-                label = { Text(providerShortLabel, style = MaterialTheme.typography.labelSmall) },
+                label = { Text(providerShortLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = studio.accContainer,
                     selectedLabelColor = studio.acc
@@ -171,14 +183,14 @@ fun Stage2SrtPanel(
             FilterChip(
                 selected = false,
                 onClick = { showImportSrtDialog = true },
-                label = { Text("Import .SRT", style = MaterialTheme.typography.labelSmall) },
+                label = { Text("Import .SRT", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(14.dp)) }
             )
 
             FilterChip(
                 selected = false,
                 onClick = viewModel::addStage2CueAtPlayhead,
-                label = { Text("+ Line", style = MaterialTheme.typography.labelSmall) },
+                label = { Text("Add Line", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.Add, null, modifier = Modifier.size(14.dp)) }
             )
 
@@ -189,7 +201,9 @@ fun Stage2SrtPanel(
                 label = {
                     Text(
                         text = if (isEnhancedActive) "Source: Enhanced" else "Source: Raw",
-                        style = MaterialTheme.typography.labelSmall
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 },
                 leadingIcon = { Icon(Icons.Rounded.SwapHoriz, null, modifier = Modifier.size(14.dp)) },
@@ -200,7 +214,7 @@ fun Stage2SrtPanel(
             )
         }
 
-        // === TOP HALF: CENTER-SYNCED EXPANDABLE SUBTITLE EDITOR ===
+        // === TOP HALF: STABLE SELECTABLE / EDITABLE SUBTITLE LIST ===
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -237,7 +251,7 @@ fun Stage2SrtPanel(
                         Spacer(Modifier.height(14.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(onClick = { showImportSrtDialog = true }) {
-                                Text("Import .SRT")
+                                Text("Import .SRT", maxLines = 1, softWrap = false)
                             }
                             Button(
                                 onClick = viewModel::runStage2SrtGeneration,
@@ -246,6 +260,8 @@ fun Stage2SrtPanel(
                             ) {
                                 Text(
                                     text = "Generate SRT",
+                                    maxLines = 1,
+                                    softWrap = false,
                                     color = if (studio.isDark) Color(0xFF141B38) else Color.White
                                 )
                             }
@@ -259,28 +275,50 @@ fun Stage2SrtPanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         itemsIndexed(state.stage2Cues, key = { _, c -> c.id }) { idx, cue ->
-                            val isActive = idx == activeCueIndex
-                            val isExpanded = expandedCueId == cue.id
+                            val isPlayingActive = idx == activeCueIndex
+                            val isSelected = selectedCueId == cue.id
+                            val isEditing = editingCueId == cue.id
 
                             Stage2SubtitleCard(
                                 index = idx,
                                 cue = cue,
-                                isActive = isActive,
-                                isExpanded = isExpanded,
+                                isPlayingActive = isPlayingActive,
+                                isSelected = isSelected,
+                                isEditing = isEditing,
+                                isAudioPlaying = playback.isPlaying,
                                 canMergeNext = idx < state.stage2Cues.lastIndex,
-                                onToggleExpand = {
-                                    expandedCueId = if (isExpanded) null else cue.id
+                                onSelectCard = {
+                                    // Single tap selects & highlights centered on waveform without opening edit mode
+                                    selectedCueId = cue.id
+                                    if (editingCueId != null && editingCueId != cue.id) {
+                                        editingCueId = null
+                                    }
+                                    viewModel.pauseMainPlayback()
+                                    val midSec = (cue.startSec + cue.endSec) / 2.0
+                                    viewModel.scrubPlayhead(midSec)
+                                },
+                                onEnterEditMode = {
+                                    selectedCueId = cue.id
+                                    editingCueId = cue.id
+                                    viewModel.pauseMainPlayback()
                                     viewModel.scrubPlayhead(cue.startSec)
+                                },
+                                onExitEditMode = {
+                                    editingCueId = null
                                 },
                                 onSaveText = { updatedText ->
                                     viewModel.updateStage2Cue(cue, updatedText, cue.startSec, cue.endSec)
                                 },
+                                onTogglePlay = viewModel::toggleMainPlayPause,
+                                onSkipBack = { viewModel.scrubPlayhead(max(0.0, playback.positionSec - 2.0)) },
+                                onSkipForward = { viewModel.scrubPlayhead(playback.positionSec + 2.0) },
                                 onNudgeStart = { delta -> viewModel.nudgeStage2Cue(cue, deltaStart = delta, deltaEnd = 0.0) },
                                 onNudgeEnd = { delta -> viewModel.nudgeStage2Cue(cue, deltaStart = 0.0, deltaEnd = delta) },
                                 onSplit = { viewModel.splitStage2Cue(cue) },
                                 onMergeNext = { viewModel.mergeStage2CueWithNext(cue) },
                                 onDelete = {
-                                    if (expandedCueId == cue.id) expandedCueId = null
+                                    if (editingCueId == cue.id) editingCueId = null
+                                    if (selectedCueId == cue.id) selectedCueId = null
                                     viewModel.deleteStage2Cue(cue.id)
                                 }
                             )
@@ -301,8 +339,8 @@ fun Stage2SrtPanel(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -316,24 +354,32 @@ fun Stage2SrtPanel(
                         color = studio.txt
                     )
                     Text(
-                        text = "${state.stage2Cues.size} SRT lines",
+                        text = if (editingCueId != null) {
+                            "Editing Timing • Drag handles"
+                        } else {
+                            "${state.stage2Cues.size} SRT lines"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = studio.acc
+                        color = studio.acc,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
+                // Draggable handles enabled ONLY when editingCueId != null; read-only highlight when minimized
                 InteractiveWaveformCanvas(
                     peakData = state.waveformPeaks,
                     playheadSec = playback.positionSec,
                     dpPerSecond = state.zoomDpPerSec,
                     overlays = emptyList(),
-                    selectionRange = expandedCueSelection,
+                    selectionRange = highlightedSelection,
                     palette = waveformPalette,
-                    height = 80.dp,
+                    height = 84.dp,
+                    onInteractionStart = viewModel::pauseMainPlayback,
                     onPlayheadScrub = viewModel::scrubPlayhead,
                     onZoomChange = viewModel::setZoom,
-                    onSelectionChange = if (expandedCueId != null) { range ->
-                        val target = state.stage2Cues.firstOrNull { it.id == expandedCueId }
+                    onSelectionChange = if (editingCueId != null) { range ->
+                        val target = state.stage2Cues.firstOrNull { it.id == editingCueId }
                         if (target != null) {
                             viewModel.updateStage2Cue(target, target.text, range.startSec, range.endSec)
                         }
@@ -344,12 +390,12 @@ fun Stage2SrtPanel(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedButton(
                         onClick = viewModel::cycleZoomPreset,
-                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.height(44.dp)
                     ) {
@@ -357,13 +403,19 @@ fun Stage2SrtPanel(
                     }
 
                     OutlinedButton(
-                        onClick = { viewModel.scrubPlayhead((playback.positionSec - 0.5).coerceAtLeast(0.0)) },
+                        onClick = { viewModel.scrubPlayhead(max(0.0, playback.positionSec - 0.5)) },
+                        contentPadding = PaddingValues(horizontal = 4.dp),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
                     ) {
-                        Text("-0.5s", style = StudioTextStyles.tabularTimestamp)
+                        Text(
+                            text = "-0.5s",
+                            style = StudioTextStyles.tabularTimestamp.copy(fontSize = 12.sp),
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
 
                     Surface(
@@ -384,29 +436,34 @@ fun Stage2SrtPanel(
 
                     OutlinedButton(
                         onClick = { viewModel.scrubPlayhead(playback.positionSec + 0.5) },
+                        contentPadding = PaddingValues(horizontal = 4.dp),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
                     ) {
-                        Text("+0.5s", style = StudioTextStyles.tabularTimestamp)
+                        Text(
+                            text = "+0.5s",
+                            style = StudioTextStyles.tabularTimestamp.copy(fontSize = 12.sp),
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
 
                     OutlinedButton(
                         onClick = viewModel::exportFinalSrt,
                         enabled = state.stage2Cues.isNotEmpty(),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.height(44.dp)
                     ) {
-                        Text(".SRT", style = MaterialTheme.typography.labelMedium)
+                        Text(".SRT", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
                 }
             }
         }
     }
 
-    // === IMPORT / PASTE .SRT DIALOG ===
     if (showImportSrtDialog) {
         var pastedSrt by remember { mutableStateOf("") }
         AlertDialog(
@@ -424,7 +481,7 @@ fun Stage2SrtPanel(
                     ) {
                         Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Pick .srt File")
+                        Text("Pick .srt File", maxLines = 1, softWrap = false)
                     }
                     OutlinedTextField(
                         value = pastedSrt,
@@ -450,7 +507,6 @@ fun Stage2SrtPanel(
         )
     }
 
-    // === IN-WORKSPACE DUAL-PROVIDER STT OVERRIDE SHEET ===
     if (showSttProviderSheet) {
         var selectedProvider by remember(activeProvider) { mutableStateOf(activeProvider) }
         var selectedLang by remember(state.project?.sttLanguageCode) {
@@ -474,13 +530,13 @@ fun Stage2SrtPanel(
                     FilterChip(
                         selected = selectedProvider == StudioSettings.STT_PROVIDER_GEMINI,
                         onClick = { selectedProvider = StudioSettings.STT_PROVIDER_GEMINI },
-                        label = { Text("Gemini Dynamic") },
+                        label = { Text("Gemini Dynamic", maxLines = 1, softWrap = false) },
                         modifier = Modifier.weight(1f)
                     )
                     FilterChip(
                         selected = selectedProvider == StudioSettings.STT_PROVIDER_GOOGLE_CLOUD,
                         onClick = { selectedProvider = StudioSettings.STT_PROVIDER_GOOGLE_CLOUD },
-                        label = { Text("Google Cloud STT") },
+                        label = { Text("Google Cloud", maxLines = 1, softWrap = false) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -490,7 +546,7 @@ fun Stage2SrtPanel(
                         FilterChip(
                             selected = selectedLang == code,
                             onClick = { selectedLang = code },
-                            label = { Text(label) }
+                            label = { Text(label, maxLines = 1, softWrap = false) }
                         )
                     }
                 }
@@ -512,11 +568,18 @@ fun Stage2SrtPanel(
 private fun Stage2SubtitleCard(
     index: Int,
     cue: TranscriptCueEntity,
-    isActive: Boolean,
-    isExpanded: Boolean,
+    isPlayingActive: Boolean,
+    isSelected: Boolean,
+    isEditing: Boolean,
+    isAudioPlaying: Boolean,
     canMergeNext: Boolean,
-    onToggleExpand: () -> Unit,
+    onSelectCard: () -> Unit,
+    onEnterEditMode: () -> Unit,
+    onExitEditMode: () -> Unit,
     onSaveText: (String) -> Unit,
+    onTogglePlay: () -> Unit,
+    onSkipBack: () -> Unit,
+    onSkipForward: () -> Unit,
     onNudgeStart: (Double) -> Unit,
     onNudgeEnd: (Double) -> Unit,
     onSplit: () -> Unit,
@@ -526,18 +589,24 @@ private fun Stage2SubtitleCard(
     val studio = LocalStudioColors.current
     var draftText by remember(cue.id, cue.text) { mutableStateOf(cue.text) }
 
+    val highlighted = isEditing || isSelected || isPlayingActive
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onToggleExpand),
+            .clickable(onClick = onSelectCard),
         color = when {
-            isExpanded -> studio.pill
-            isActive -> studio.accContainer.copy(alpha = 0.42f)
+            isEditing -> studio.pill
+            isSelected -> studio.accContainer.copy(alpha = 0.48f)
+            isPlayingActive -> studio.accContainer.copy(alpha = 0.28f)
             else -> Color.Transparent
         },
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(if (isExpanded || isActive) 1.5.dp else 1.dp, if (isExpanded || isActive) studio.acc else studio.out)
+        border = BorderStroke(
+            width = if (isEditing || isSelected) 1.5.dp else 1.dp,
+            color = if (highlighted) studio.acc else studio.out
+        )
     ) {
         Column(
             modifier = Modifier
@@ -545,44 +614,112 @@ private fun Stage2SubtitleCard(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Stable Header Row: Timestamp (weight 1f) + Crisp Non-Wrapping Action Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = "#${index + 1} • ${SrtParserEngine.formatCompactTimestamp(cue.startSec)} → ${SrtParserEngine.formatCompactTimestamp(cue.endSec)}",
-                    style = StudioTextStyles.tabularTimestamp,
-                    color = if (isActive || isExpanded) studio.acc else studio.txt2
+                    style = StudioTextStyles.tabularTimestamp.copy(fontSize = 12.sp),
+                    color = if (highlighted) studio.acc else studio.txt2,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                if (isExpanded && draftText != cue.text) {
+
+                if (isEditing) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (draftText != cue.text) {
+                            Surface(
+                                onClick = { onSaveText(draftText) },
+                                shape = RoundedCornerShape(999.dp),
+                                color = studio.saveGreen
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        null,
+                                        tint = if (studio.isDark) Color(0xFF0A261A) else Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Save",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        color = if (studio.isDark) Color(0xFF0A261A) else Color.White
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                if (draftText != cue.text) onSaveText(draftText)
+                                onExitEditMode()
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = studio.surf,
+                            border = BorderStroke(1.dp, studio.out)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Minimize Edit",
+                                tint = studio.txt2,
+                                modifier = Modifier
+                                    .padding(4.dp)
+                                    .size(16.dp)
+                            )
+                        }
+                    }
+                } else {
                     Surface(
-                        onClick = { onSaveText(draftText) },
+                        onClick = onEnterEditMode,
                         shape = RoundedCornerShape(999.dp),
-                        color = studio.saveGreen
+                        color = if (isSelected) studio.acc else studio.surf,
+                        border = BorderStroke(1.dp, if (isSelected) studio.acc else studio.out)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                Icons.Rounded.Check,
-                                null,
-                                tint = if (studio.isDark) Color(0xFF0A261A) else Color.White,
-                                modifier = Modifier.size(14.dp)
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Edit Line",
+                                tint = if (isSelected) {
+                                    if (studio.isDark) Color(0xFF141B38) else Color.White
+                                } else {
+                                    studio.acc
+                                },
+                                modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                "Save",
+                                text = "Edit",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (studio.isDark) Color(0xFF0A261A) else Color.White
+                                maxLines = 1,
+                                softWrap = false,
+                                color = if (isSelected) {
+                                    if (studio.isDark) Color(0xFF141B38) else Color.White
+                                } else {
+                                    studio.acc
+                                }
                             )
                         }
                     }
                 }
             }
 
-            if (!isExpanded) {
+            if (!isEditing) {
                 Text(
                     text = cue.text,
                     style = MaterialTheme.typography.bodyLarge,
@@ -590,8 +727,74 @@ private fun Stage2SubtitleCard(
                 )
             }
 
-            AnimatedVisibility(visible = isExpanded) {
+            AnimatedVisibility(visible = isEditing) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // Keyboard-Safe Inline Audio Transport (always accessible while typing)
+                    Surface(
+                        color = studio.surf,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, studio.out)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onSkipBack,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                            ) {
+                                Icon(Icons.Rounded.FastRewind, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("-2s", style = StudioTextStyles.tabularTimestamp.copy(fontSize = 11.sp), maxLines = 1, softWrap = false)
+                            }
+
+                            Button(
+                                onClick = onTogglePlay,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = studio.acc),
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .height(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isAudioPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play/Pause",
+                                    tint = if (studio.isDark) Color(0xFF141B38) else Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (isAudioPlaying) "Pause" else "Play",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    color = if (studio.isDark) Color(0xFF141B38) else Color.White
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onSkipForward,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                            ) {
+                                Text("+2s", style = StudioTextStyles.tabularTimestamp.copy(fontSize = 11.sp), maxLines = 1, softWrap = false)
+                                Spacer(Modifier.width(3.dp))
+                                Icon(Icons.Rounded.FastForward, null, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = draftText,
                         onValueChange = { draftText = it },
@@ -601,7 +804,7 @@ private fun Stage2SubtitleCard(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // Start & End ±0.5s Timestamp Nudgers
+                    // Non-wrapping Start & End ±0.5s Timestamp Nudgers
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -631,22 +834,22 @@ private fun Stage2SubtitleCard(
                     ) {
                         OutlinedButton(
                             onClick = onSplit,
-                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.CallSplit, null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.CallSplit, null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Split", style = MaterialTheme.typography.labelSmall)
+                            Text("Split", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = onMergeNext,
                             enabled = canMergeNext,
-                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.MergeType, null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.MergeType, null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Merge", style = MaterialTheme.typography.labelSmall)
+                            Text("Merge", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                         }
                         IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Rounded.DeleteOutline, "Delete Cue", tint = studio.cutRed)
@@ -674,41 +877,61 @@ private fun TimestampNudgeGroup(
         border = BorderStroke(1.dp, studio.out)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Text(
                 text = "$label ${SrtParserEngine.formatCompactTimestamp(timeSec)}",
-                style = StudioTextStyles.tabularTimestamp,
-                color = studio.txt2
+                style = StudioTextStyles.tabularTimestamp.copy(fontSize = 11.sp),
+                color = studio.txt2,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Surface(
                     onClick = onMinus,
                     shape = RoundedCornerShape(8.dp),
                     color = studio.pill,
-                    border = BorderStroke(1.dp, studio.out)
+                    border = BorderStroke(1.dp, studio.out),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text(
-                        text = "-0.5s",
-                        style = StudioTextStyles.tabularTimestamp,
-                        color = studio.txt,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                    Box(
+                        modifier = Modifier.padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "-0.5s",
+                            style = StudioTextStyles.tabularTimestamp.copy(fontSize = 11.sp),
+                            color = studio.txt,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
                 Surface(
                     onClick = onPlus,
                     shape = RoundedCornerShape(8.dp),
                     color = studio.pill,
-                    border = BorderStroke(1.dp, studio.out)
+                    border = BorderStroke(1.dp, studio.out),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text(
-                        text = "+0.5s",
-                        style = StudioTextStyles.tabularTimestamp,
-                        color = studio.txt,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                    Box(
+                        modifier = Modifier.padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "+0.5s",
+                            style = StudioTextStyles.tabularTimestamp.copy(fontSize = 11.sp),
+                            color = studio.txt,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
