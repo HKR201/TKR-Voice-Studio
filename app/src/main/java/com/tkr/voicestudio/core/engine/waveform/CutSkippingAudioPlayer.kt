@@ -33,7 +33,7 @@ data class PlaybackState(
  * Zero-dependency Media3 ExoPlayer wrapper for Stage 1 / Stage 2 / Utilities:
  * - Seamlessly skips over non-destructive Red Cut Regions during playback
  * - Supports instant A/B swap (Raw Master <-> Enhanced Master) while keeping playhead position
- * - Throttles playhead emissions (~30fps only while playing; 0% CPU when paused)
+ * - Smooth 60fps (16ms) playhead updates while playing (0% CPU when paused)
  */
 class CutSkippingAudioPlayer(context: Context) {
 
@@ -101,9 +101,6 @@ class CutSkippingAudioPlayer(context: Context) {
         }
     }
 
-    /**
-     * Swaps Raw Master <-> Enhanced Master seamlessly without losing playback position.
-     */
     fun swapAssetPreservingPosition(newFile: File) {
         mainScope.launch {
             if (!newFile.exists() || loadedPath == newFile.absolutePath) return@launch
@@ -212,7 +209,7 @@ class CutSkippingAudioPlayer(context: Context) {
                     positionSec = posSec.coerceIn(0.0, max(durSec, posSec)),
                     durationSec = max(durSec, _state.value.durationSec)
                 )
-                delay(33L) // ~30fps smooth waveform tracking
+                delay(16L) // ~60fps smooth zoomed waveform scrolling
             }
         }
     }
