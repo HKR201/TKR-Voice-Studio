@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -38,6 +39,8 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
@@ -100,6 +103,7 @@ import kotlin.math.max
 fun RecorderModeContent(
     viewModel: WorkspaceViewModel,
     state: WorkspaceUiState,
+    hideContextStrip: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val studio = LocalStudioColors.current
@@ -139,21 +143,31 @@ fun RecorderModeContent(
         }
     }
 
+    val hasPrevSpoken = remember(state.scriptBlocks, state.activeBlockIndex) {
+        viewModel.hasPrevSpokenBlock(state.scriptBlocks, state.activeBlockIndex)
+    }
+    val hasNextSpoken = remember(state.scriptBlocks, state.activeBlockIndex) {
+        viewModel.hasNextSpokenBlock(state.scriptBlocks, state.activeBlockIndex)
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
-        RecorderContextStrip(
-            state = state,
-            meter = meter,
-            onToggleScrollMode = viewModel::toggleScriptScrollMode,
-            onSelectTopView = viewModel::setRecorderTopView,
-            onCancelRetake = viewModel::cancelRetake,
-            onOpenScriptImport = { showPasteScriptDialog = true }
-        )
+        // Auto-hides on long paragraphs to maximize Teleprompter reading height
+        AnimatedVisibility(visible = !hideContextStrip) {
+            RecorderContextStrip(
+                state = state,
+                meter = meter,
+                onToggleScrollMode = viewModel::toggleScriptScrollMode,
+                onSelectTopView = viewModel::setRecorderTopView,
+                onCancelRetake = viewModel::cancelRetake,
+                onOpenScriptImport = { showPasteScriptDialog = true }
+            )
+        }
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(horizontal = 14.dp, vertical = 8.dp)
+                .padding(horizontal = 14.dp, vertical = 6.dp)
         ) {
             when (state.recorderTopView) {
                 RecorderTopView.SCRIPT -> {
@@ -172,12 +186,14 @@ fun RecorderModeContent(
                             autoScrollSpeed = state.scriptDocument?.autoScrollSpeed ?: 1.0f,
                             isRecording = meter.isRecording,
                             retakeState = state.retakeState,
+                            isHeadingBlock = viewModel::isHeadingBlock,
                             onSelectBlock = { idx, block ->
                                 viewModel.setActiveBlockIndex(idx)
-                                if (state.retakeState != null) {
+                                if (state.retakeState != null && !viewModel.isHeadingBlock(block)) {
                                     viewModel.setRetakeEndAnchor(block.anchorKey)
                                 }
                             },
+                            onAutoAdvanceNext = viewModel::jumpToNextBlock,
                             onSpeedChange = viewModel::setAutoScrollSpeed
                         )
                     }
@@ -213,14 +229,26 @@ fun RecorderModeContent(
 
         RecorderControlDeck(
             meter = meter,
-            hasScript = state.scriptBlocks.isNotEmpty(),
-            activeBlockIndex = state.activeBlockIndex,
-            totalBlocks = state.scriptBlocks.size,
+            hasPrevSpoken = hasPrevSpoken,
+            hasNextSpoken = hasNextSpoken,
             pendingTakeDurationSec = state.pendingTake?.durationSec,
+            isPendingPlaying = state.pendingTake != null &&
+                takePreviewPlayback.isPlaying &&
+                takePreviewPlayback.loadedFilePath == state.pendingTake.file.absolutePath,
+            pendingPositionSec = if (state.pendingTake != null &&
+                takePreviewPlayback.loadedFilePath == state.pendingTake.file.absolutePath
+            ) {
+                takePreviewPlayback.positionSec
+            } else {
+                0.0
+            },
             retakeState = state.retakeState,
             onPrevBlock = viewModel::jumpToPrevBlock,
             onNextBlock = viewModel::jumpToNextBlock,
             onRecordOrStop = triggerRecordOrStop,
+            onTogglePlayPending = viewModel::togglePlayPendingTake,
+            onSkipPendingBack = { viewModel.skipPendingTakeBy(-2.0) },
+            onSkipPendingForward = { viewModel.skipPendingTakeBy(2.0) },
             onDeletePending = { viewModel.decidePendingTake("DELETE") },
             onSavePendingGreen = { viewModel.decidePendingTake(TakeStatus.SAVED_GREEN) },
             onMarkPendingAmber = { viewModel.decidePendingTake(TakeStatus.MARKED_ORANGE) }
@@ -370,7 +398,7 @@ private fun RecorderContextStrip(
                 border = BorderStroke(1.dp, studio.out)
             ) {
                 Text(
-                    text = "48kHz ${meter.actualBitDepth}b RAW",
+                    text = "48kHz ${meter.actualBitDepth}b",
                     style = MaterialTheme.typography.labelSmall,
                     color = studio.txt2,
                     maxLines = 1,
@@ -391,7 +419,9 @@ private fun TeleprompterDisplayCard(
     autoScrollSpeed: Float,
     isRecording: Boolean,
     retakeState: RetakeState?,
+    isHeadingBlock: (ScriptBlockEntity) -> Boolean,
     onSelectBlock: (Int, ScriptBlockEntity) -> Unit,
+    onAutoAdvanceNext: () -> Unit,
     onSpeedChange: (Float) -> Unit
 ) {
     val studio = LocalStudioColors.current
@@ -399,17 +429,23 @@ private fun TeleprompterDisplayCard(
 
     LaunchedEffect(activeIndex) {
         if (activeIndex in blocks.indices) {
-            listState.animateScrollToItem(index = activeIndex, scrollOffset = -40)
+            listState.animateScrollToItem(index = activeIndex, scrollOffset = -16)
         }
     }
 
+    // Auto-scroll advances directly between spoken paragraphs (automatically skips headings)
     LaunchedEffect(scrollMode, autoScrollSpeed, isRecording, activeIndex) {
-        if (scrollMode == ScriptScrollMode.AUTO && isRecording && activeIndex < blocks.lastIndex) {
-            val charCount = blocks[activeIndex].displayText.length.coerceAtLeast(25)
+        if (scrollMode == ScriptScrollMode.AUTO && isRecording && activeIndex in blocks.indices) {
+            val currentBlock = blocks[activeIndex]
+            if (isHeadingBlock(currentBlock)) {
+                onAutoAdvanceNext()
+                return@LaunchedEffect
+            }
+            val charCount = currentBlock.displayText.length.coerceAtLeast(25)
             val baseMs = (charCount * 95L)
             val intervalMs = (baseMs / autoScrollSpeed.coerceAtLeast(0.4f)).toLong().coerceIn(1800L, 18000L)
             delay(intervalMs)
-            onSelectBlock(activeIndex + 1, blocks[activeIndex + 1])
+            onAutoAdvanceNext()
         }
     }
 
@@ -446,121 +482,138 @@ private fun TeleprompterDisplayCard(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(blocks, key = { _, b -> b.id }) { idx, block ->
-                    val isActive = idx == activeIndex
-                    val linkedTakesCount = takes.count { it.startAnchorId == block.anchorKey }
-                    val isRetakeRange = retakeState != null &&
-                        (block.anchorKey == retakeState.startAnchorKey || block.anchorKey == retakeState.endAnchorKey)
-
-                    val cues = remember(block.parsedCuesJson) {
-                        DirectorScriptParser.deserializeCues(block.parsedCuesJson)
-                    }
-                    val isHeading = cues.any { it.type == DirectorCueType.HEADING }
-
-                    val annotated = remember(block.displayText, cues, studio) {
-                        buildAnnotatedString {
-                            append(block.displayText)
-                            for (cue in cues) {
-                                val s = cue.startIndex.coerceIn(0, block.displayText.length)
-                                val e = cue.endIndex.coerceIn(s, block.displayText.length)
-                                if (e <= s) continue
-                                when (cue.type) {
-                                    DirectorCueType.PAUSE -> addStyle(
-                                        SpanStyle(
-                                            color = studio.markAmber,
-                                            fontWeight = FontWeight.SemiBold,
-                                            background = studio.markAmber.copy(alpha = 0.14f)
-                                        ),
-                                        s,
-                                        e
-                                    )
-                                    DirectorCueType.BREATH -> addStyle(
-                                        SpanStyle(
-                                            color = studio.breathBlue,
-                                            fontWeight = FontWeight.SemiBold,
-                                            background = studio.breathBlue.copy(alpha = 0.14f)
-                                        ),
-                                        s,
-                                        e
-                                    )
-                                    DirectorCueType.EMPHASIS -> addStyle(
-                                        SpanStyle(
-                                            color = studio.acc,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        s,
-                                        e
-                                    )
-                                    DirectorCueType.HEADING -> addStyle(
-                                        SpanStyle(fontWeight = FontWeight.Bold, color = studio.acc),
-                                        s,
-                                        e
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    val borderColor = when {
-                        isRetakeRange -> studio.markAmber
-                        isActive -> studio.acc
-                        else -> Color.Transparent
-                    }
-                    val bgColor = when {
-                        isRetakeRange -> studio.markAmber.copy(alpha = 0.10f)
-                        isActive -> studio.accContainer.copy(alpha = 0.42f)
-                        else -> Color.Transparent
-                    }
-
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onSelectBlock(idx, block) },
-                        color = bgColor,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(if (isActive || isRetakeRange) 1.5.dp else 0.dp, borderColor)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                    val heading = isHeadingBlock(block)
+                    if (heading) {
+                        // Compact non-intrusive Section Divider (skipped by Prev/Next & Auto-Scroll)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = block.anchorKey.uppercase(Locale.US),
-                                    style = StudioTextStyles.tabularTimestamp,
-                                    color = if (isActive) studio.acc else studio.txt2.copy(alpha = 0.7f)
-                                )
-                                if (linkedTakesCount > 0) {
-                                    Surface(
-                                        color = studio.saveGreen.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "$linkedTakesCount take${if (linkedTakesCount > 1) "s" else ""}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = studio.saveGreen,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(16.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(studio.acc)
+                            )
+                            Text(
+                                text = block.displayText,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = studio.acc
+                            )
+                        }
+                    } else {
+                        val isActive = idx == activeIndex
+                        val linkedTakesCount = takes.count { it.startAnchorId == block.anchorKey }
+                        val isRetakeRange = retakeState != null &&
+                            (block.anchorKey == retakeState.startAnchorKey || block.anchorKey == retakeState.endAnchorKey)
+
+                        val cues = remember(block.parsedCuesJson) {
+                            DirectorScriptParser.deserializeCues(block.parsedCuesJson)
+                        }
+
+                        val annotated = remember(block.displayText, cues, studio) {
+                            buildAnnotatedString {
+                                append(block.displayText)
+                                for (cue in cues) {
+                                    val s = cue.startIndex.coerceIn(0, block.displayText.length)
+                                    val e = cue.endIndex.coerceIn(s, block.displayText.length)
+                                    if (e <= s) continue
+                                    when (cue.type) {
+                                        DirectorCueType.PAUSE -> addStyle(
+                                            SpanStyle(
+                                                color = studio.markAmber,
+                                                fontWeight = FontWeight.SemiBold,
+                                                background = studio.markAmber.copy(alpha = 0.14f)
+                                            ),
+                                            s,
+                                            e
                                         )
+                                        DirectorCueType.BREATH -> addStyle(
+                                            SpanStyle(
+                                                color = studio.breathBlue,
+                                                fontWeight = FontWeight.SemiBold,
+                                                background = studio.breathBlue.copy(alpha = 0.14f)
+                                            ),
+                                            s,
+                                            e
+                                        )
+                                        DirectorCueType.EMPHASIS -> addStyle(
+                                            SpanStyle(
+                                                color = studio.acc,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            s,
+                                            e
+                                        )
+                                        DirectorCueType.HEADING -> Unit
                                     }
                                 }
                             }
-                            Text(
-                                text = annotated,
-                                style = if (isHeading) {
-                                    MaterialTheme.typography.titleMedium
-                                } else {
-                                    StudioTextStyles.teleprompter
-                                },
-                                color = if (isActive) studio.txt else studio.txt.copy(alpha = 0.72f)
-                            )
+                        }
+
+                        val borderColor = when {
+                            isRetakeRange -> studio.markAmber
+                            isActive -> studio.acc
+                            else -> Color.Transparent
+                        }
+                        val bgColor = when {
+                            isRetakeRange -> studio.markAmber.copy(alpha = 0.10f)
+                            isActive -> studio.accContainer.copy(alpha = 0.40f)
+                            else -> Color.Transparent
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectBlock(idx, block) },
+                            color = bgColor,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(if (isActive || isRetakeRange) 1.5.dp else 0.dp, borderColor)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = block.anchorKey.uppercase(Locale.US),
+                                        style = StudioTextStyles.tabularTimestamp,
+                                        color = if (isActive) studio.acc else studio.txt2.copy(alpha = 0.7f)
+                                    )
+                                    if (linkedTakesCount > 0) {
+                                        Surface(
+                                            color = studio.saveGreen.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "$linkedTakesCount take${if (linkedTakesCount > 1) "s" else ""}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = studio.saveGreen,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = annotated,
+                                    style = StudioTextStyles.teleprompter,
+                                    color = if (isActive) studio.txt else studio.txt.copy(alpha = 0.72f)
+                                )
+                            }
                         }
                     }
                 }
@@ -848,14 +901,18 @@ private fun TakeStackDisplayCard(
 @Composable
 private fun RecorderControlDeck(
     meter: RecorderMeterState,
-    hasScript: Boolean,
-    activeBlockIndex: Int,
-    totalBlocks: Int,
+    hasPrevSpoken: Boolean,
+    hasNextSpoken: Boolean,
     pendingTakeDurationSec: Double?,
+    isPendingPlaying: Boolean,
+    pendingPositionSec: Double,
     retakeState: RetakeState?,
     onPrevBlock: () -> Unit,
     onNextBlock: () -> Unit,
     onRecordOrStop: () -> Unit,
+    onTogglePlayPending: () -> Unit,
+    onSkipPendingBack: () -> Unit,
+    onSkipPendingForward: () -> Unit,
     onDeletePending: () -> Unit,
     onSavePendingGreen: () -> Unit,
     onMarkPendingAmber: () -> Unit
@@ -878,8 +935,8 @@ private fun RecorderControlDeck(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Fixed 1-line Status / Tabular Timer
             Row(
@@ -889,7 +946,7 @@ private fun RecorderControlDeck(
             ) {
                 val statusLabel = when {
                     meter.isRecording -> if (retakeState != null) "● REC RETAKE" else "● RECORDING"
-                    hasPending -> "Review Take → Save / Mark / Delete"
+                    hasPending -> if (isPendingPlaying) "▶ Previewing Take..." else "Preview Take or Save / Mark"
                     retakeState != null -> "Retake Ready (${retakeState.startAnchorKey})"
                     else -> "Ready • ${meter.actualSourceName}"
                 }
@@ -898,7 +955,7 @@ private fun RecorderControlDeck(
                     style = MaterialTheme.typography.labelMedium,
                     color = when {
                         meter.isRecording -> studio.cutRed
-                        hasPending -> studio.markAmber
+                        hasPending -> studio.acc
                         else -> studio.txt2
                     },
                     maxLines = 1,
@@ -906,71 +963,117 @@ private fun RecorderControlDeck(
                     modifier = Modifier.weight(1f)
                 )
 
-                val displaySec = when {
-                    meter.isRecording -> meter.elapsedSec
-                    hasPending -> pendingTakeDurationSec ?: 0.0
-                    else -> 0.0
+                val timerText = when {
+                    meter.isRecording -> SrtParserEngine.formatCompactTimestamp(meter.elapsedSec)
+                    hasPending -> "${SrtParserEngine.formatCompactTimestamp(pendingPositionSec)} / ${SrtParserEngine.formatCompactTimestamp(pendingTakeDurationSec ?: 0.0)}"
+                    else -> "00:00.0"
                 }
                 Text(
-                    text = SrtParserEngine.formatCompactTimestamp(displaySec),
+                    text = timerText,
                     style = StudioTextStyles.tabularTimerLarge,
                     color = if (meter.isRecording) studio.cutRed else studio.txt
                 )
             }
 
-            // Row 1: Prev · ● Record / ■ Stop · Next (clean single-line buttons)
+            // Row 1:
+            // - Normal/Recording: Prev · ● Record / ■ Stop · Next
+            // - Pending Review:   -2s  · ▶ Play / ❚❚ Pause · +2s
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedButton(
-                    onClick = onPrevBlock,
-                    enabled = hasScript && activeBlockIndex > 0,
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(46.dp)
-                ) {
-                    Icon(Icons.Rounded.ChevronLeft, null, modifier = Modifier.size(18.dp))
-                    Text("Prev", maxLines = 1, softWrap = false)
-                }
-
-                Surface(
-                    onClick = onRecordOrStop,
-                    enabled = !hasPending,
-                    shape = CircleShape,
-                    color = if (hasPending) studio.out else studio.cutRed,
-                    shadowElevation = if (hasPending) 0.dp else 4.dp,
-                    modifier = Modifier
-                        .size(66.dp)
-                        .graphicsLayer {
-                            scaleX = recordScale
-                            scaleY = recordScale
-                        }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (meter.isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                            contentDescription = if (meter.isRecording) "Stop Recording" else "Record",
-                            tint = if (studio.isDark) Color(0xFF2B0A0A) else Color.White,
-                            modifier = Modifier.size(28.dp)
-                        )
+                if (hasPending) {
+                    OutlinedButton(
+                        onClick = onSkipPendingBack,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                    ) {
+                        Icon(Icons.Rounded.FastRewind, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("-2s", style = StudioTextStyles.tabularTimestamp, maxLines = 1, softWrap = false)
                     }
-                }
 
-                OutlinedButton(
-                    onClick = onNextBlock,
-                    enabled = hasScript && activeBlockIndex < totalBlocks - 1,
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(46.dp)
-                ) {
-                    Text("Next", maxLines = 1, softWrap = false)
-                    Icon(Icons.Rounded.ChevronRight, null, modifier = Modifier.size(18.dp))
+                    Surface(
+                        onClick = onTogglePlayPending,
+                        shape = CircleShape,
+                        color = studio.acc,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isPendingPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPendingPlaying) "Pause Preview" else "Play Preview",
+                                tint = if (studio.isDark) Color(0xFF141B38) else Color.White,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onSkipPendingForward,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                    ) {
+                        Text("+2s", style = StudioTextStyles.tabularTimestamp, maxLines = 1, softWrap = false)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Rounded.FastForward, null, modifier = Modifier.size(18.dp))
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onPrevBlock,
+                        enabled = hasPrevSpoken,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                    ) {
+                        Icon(Icons.Rounded.ChevronLeft, null, modifier = Modifier.size(18.dp))
+                        Text("Prev", maxLines = 1, softWrap = false)
+                    }
+
+                    Surface(
+                        onClick = onRecordOrStop,
+                        shape = CircleShape,
+                        color = studio.cutRed,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .graphicsLayer {
+                                scaleX = recordScale
+                                scaleY = recordScale
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (meter.isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                contentDescription = if (meter.isRecording) "Stop Recording" else "Record",
+                                tint = if (studio.isDark) Color(0xFF2B0A0A) else Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onNextBlock,
+                        enabled = hasNextSpoken,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                    ) {
+                        Text("Next", maxLines = 1, softWrap = false)
+                        Icon(Icons.Rounded.ChevronRight, null, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
 
