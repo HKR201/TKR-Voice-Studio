@@ -119,7 +119,6 @@ fun Stage1AudioPanel(
         }
     }
 
-    // 2-Way sync: keep active transcript line centered while playing or scrubbing
     LaunchedEffect(activeCueIndex) {
         if (activeCueIndex >= 0 && activeCueIndex < state.stage1Cues.size) {
             listState.animateScrollToItem(index = activeCueIndex, scrollOffset = -60)
@@ -169,7 +168,7 @@ fun Stage1AudioPanel(
                 selected = false,
                 onClick = viewModel::runStage1GeminiRoughStt,
                 enabled = state.activeAudioAsset != null,
-                label = { Text("Run Gemini", style = MaterialTheme.typography.labelSmall) },
+                label = { Text("Run Gemini", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(14.dp)) }
             )
 
@@ -181,7 +180,9 @@ fun Stage1AudioPanel(
                 label = {
                     Text(
                         text = if (silenceOn) "Silence-Edge: ON" else "Silence-Edge: OFF",
-                        style = MaterialTheme.typography.labelSmall
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 },
                 colors = FilterChipDefaults.filterChipColors(
@@ -193,7 +194,7 @@ fun Stage1AudioPanel(
             FilterChip(
                 selected = false,
                 onClick = { showSilenceSettingsSheet = true },
-                label = { Text("Silence dB", style = MaterialTheme.typography.labelSmall) },
+                label = { Text("Silence dB", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.Tune, null, modifier = Modifier.size(14.dp)) }
             )
 
@@ -201,7 +202,7 @@ fun Stage1AudioPanel(
                 selected = false,
                 onClick = viewModel::undoRegionEdit,
                 enabled = state.canUndo,
-                label = { Text("Undo", style = MaterialTheme.typography.labelSmall) },
+                label = { Text("Undo", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.Undo, null, modifier = Modifier.size(14.dp)) }
             )
 
@@ -209,7 +210,7 @@ fun Stage1AudioPanel(
                 FilterChip(
                     selected = false,
                     onClick = viewModel::redoRegionEdit,
-                    label = { Text("Redo", style = MaterialTheme.typography.labelSmall) },
+                    label = { Text("Redo", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                     leadingIcon = { Icon(Icons.Rounded.Redo, null, modifier = Modifier.size(14.dp)) }
                 )
             }
@@ -217,20 +218,20 @@ fun Stage1AudioPanel(
             FilterChip(
                 selected = false,
                 onClick = { attachEnhancedLauncher.launch(arrayOf("audio/*")) },
-                label = { Text("Attach Enhanced", style = MaterialTheme.typography.labelSmall) },
+                label = { Text("Attach Enhanced", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(14.dp)) }
             )
 
             FilterChip(
                 selected = false,
                 onClick = { importRawLauncher.launch(arrayOf("audio/*")) },
-                label = { Text("Import Raw", style = MaterialTheme.typography.labelSmall) }
+                label = { Text("Import Raw", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
             )
 
             FilterChip(
                 selected = false,
                 onClick = { viewModel.switchMode(WorkspaceMode.RECORDER) },
-                label = { Text("Punch-in", style = MaterialTheme.typography.labelSmall) },
+                label = { Text("Punch-in", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.Mic, null, modifier = Modifier.size(14.dp)) }
             )
         }
@@ -273,10 +274,10 @@ fun Stage1AudioPanel(
                             Spacer(Modifier.height(14.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 OutlinedButton(onClick = { viewModel.switchMode(WorkspaceMode.RECORDER) }) {
-                                    Text("Go Recorder")
+                                    Text("Go Recorder", maxLines = 1, softWrap = false)
                                 }
                                 Button(onClick = { importRawLauncher.launch(arrayOf("audio/*")) }) {
-                                    Text("Import Audio")
+                                    Text("Import Audio", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -312,6 +313,8 @@ fun Stage1AudioPanel(
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = "Run Gemini Rough STT",
+                                    maxLines = 1,
+                                    softWrap = false,
                                     color = if (studio.isDark) Color(0xFF141B38) else Color.White
                                 )
                             }
@@ -361,9 +364,9 @@ fun Stage1AudioPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Row 1: Fixed 1-line Tabular Timestamp + Active Selection / Overlay Action Bar
+                // Row 1: Clean 1-line Tabular Timestamp + Cuts/Locks Count
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -375,65 +378,49 @@ fun Stage1AudioPanel(
                         style = StudioTextStyles.tabularTimestamp,
                         color = studio.txt
                     )
+                    Text(
+                        text = "Cuts: ${state.cutRegions.size} • Locks: ${state.lockRegions.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = studio.txt2
+                    )
+                }
 
-                    when {
-                        state.selectedOverlayId != null -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                // Contextual Precision / Region Action Row (never collides with timestamp)
+                if (state.selectedOverlayId != null || state.selectionRange != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (state.selectedOverlayId != null) {
+                            Surface(
+                                onClick = viewModel::deleteSelectedOverlay,
+                                shape = RoundedCornerShape(999.dp),
+                                color = studio.cutRed.copy(alpha = 0.16f)
                             ) {
-                                Surface(
-                                    onClick = viewModel::deleteSelectedOverlay,
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = studio.cutRed.copy(alpha = 0.16f)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.DeleteOutline, null, tint = studio.cutRed, modifier = Modifier.size(14.dp))
-                                        Text("Remove Region", style = MaterialTheme.typography.labelSmall, color = studio.cutRed)
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { viewModel.selectOverlay(null) },
-                                    modifier = Modifier.size(26.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Close, null, tint = studio.txt2, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.DeleteOutline, null, tint = studio.cutRed, modifier = Modifier.size(14.dp))
+                                    Text("Remove Selected Region", style = MaterialTheme.typography.labelSmall, color = studio.cutRed)
                                 }
                             }
-                        }
-
-                        state.selectionRange != null -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                SmallPrecisionChip("-0.5s") { viewModel.expandSelection(-0.5, 0.0) }
-                                SmallIconPrecisionChip(Icons.Rounded.FirstPage) { viewModel.jumpToSelectionBoundary(false) }
-                                SmallIconPrecisionChip(Icons.Rounded.LastPage) { viewModel.jumpToSelectionBoundary(true) }
-                                SmallPrecisionChip("+0.5s") { viewModel.expandSelection(0.0, 0.5) }
-                                IconButton(
-                                    onClick = { viewModel.setSelectionRange(null) },
-                                    modifier = Modifier.size(26.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Close, null, tint = studio.txt2, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-
-                        else -> {
-                            Text(
-                                text = "Cuts: ${state.cutRegions.size} • Locks: ${state.lockRegions.size}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = studio.txt2
-                            )
+                            SmallPrecisionChip("Cancel") { viewModel.selectOverlay(null) }
+                        } else if (state.selectionRange != null) {
+                            SmallPrecisionChip("-0.5s") { viewModel.expandSelection(-0.5, 0.0) }
+                            SmallIconPrecisionChip(Icons.Rounded.FirstPage) { viewModel.jumpToSelectionBoundary(false) }
+                            SmallIconPrecisionChip(Icons.Rounded.LastPage) { viewModel.jumpToSelectionBoundary(true) }
+                            SmallPrecisionChip("+0.5s") { viewModel.expandSelection(0.0, 0.5) }
+                            SmallPrecisionChip("Clear") { viewModel.setSelectionRange(null) }
                         }
                     }
                 }
 
-                // Row 2: Interactive Zoomable Waveform (84dp)
+                // Row 2: Interactive Zoomable Studio Waveform (96dp)
                 Box(modifier = Modifier.fillMaxWidth()) {
                     InteractiveWaveformCanvas(
                         peakData = state.waveformPeaks,
@@ -443,7 +430,7 @@ fun Stage1AudioPanel(
                         selectedOverlayId = state.selectedOverlayId,
                         selectionRange = state.selectionRange,
                         palette = waveformPalette,
-                        height = 84.dp,
+                        height = 96.dp,
                         onPlayheadScrub = viewModel::scrubPlayhead,
                         onZoomChange = viewModel::setZoom,
                         onSelectionChange = viewModel::setSelectionRange,
@@ -495,24 +482,24 @@ fun Stage1AudioPanel(
 
                     OutlinedButton(
                         onClick = viewModel::setSelectionInAtPlayhead,
-                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
                     ) {
-                        Text("In", style = MaterialTheme.typography.labelMedium)
+                        Text("In", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
 
                     OutlinedButton(
                         onClick = viewModel::setSelectionOutAtPlayhead,
-                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
                     ) {
-                        Text("Out", style = MaterialTheme.typography.labelMedium)
+                        Text("Out", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
 
                     Button(
@@ -565,7 +552,6 @@ fun Stage1AudioPanel(
         }
     }
 
-    // === IN-WORKSPACE SILENCE OVERRIDE BOTTOM SHEET ===
     if (showSilenceSettingsSheet) {
         val project = state.project
         var db by remember(project?.silenceThresholdDb) { mutableFloatStateOf(project?.silenceThresholdDb ?: -35f) }
@@ -707,7 +693,9 @@ private fun SmallPrecisionChip(label: String, onClick: () -> Unit) {
             text = label,
             style = StudioTextStyles.tabularTimestamp,
             color = studio.txt,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
 }
@@ -729,7 +717,7 @@ private fun SmallIconPrecisionChip(
             contentDescription = null,
             tint = studio.acc,
             modifier = Modifier
-                .padding(horizontal = 6.dp, vertical = 3.dp)
+                .padding(horizontal = 7.dp, vertical = 4.dp)
                 .size(16.dp)
         )
     }
