@@ -47,6 +47,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
 enum class WaveformOverlayKind {
     CUT,
@@ -93,11 +94,10 @@ private enum class ActiveDragTarget {
 
 /**
  * Zero-dependency Interactive Waveform Canvas:
- * - Centered fixed Red Playhead
- * - Single-finger horizontal scrub + direct tap-to-seek (or tap Cut/Lock region to select)
- * - Two-finger Pinch-to-Zoom (smoothly swaps between Coarse/Medium/Fine LOD peaks)
- * - Draggable In/Out range handles with haptic tick feedback
- * - Zero per-frame object allocations inside visible-window draw loop
+ * - Auto visual peak normalization (up to 16x) + perceptual curve so raw UNPROCESSED mic audio
+ *   renders as crisp, tall studio waveform bars instead of a flat dot line
+ * - Fixed centered Red Playhead with clean ruler clearance
+ * - Single-finger scrub, tap-to-seek/region select, pinch-to-zoom, draggable In/Out handles
  */
 @Composable
 fun InteractiveWaveformCanvas(
@@ -108,7 +108,7 @@ fun InteractiveWaveformCanvas(
     selectedOverlayId: String? = null,
     selectionRange: WaveformSelectionRange? = null,
     palette: WaveformPalette = WaveformPalette(),
-    height: Dp = 92.dp,
+    height: Dp = 96.dp,
     minDpPerSecond: Float = 18f,
     maxDpPerSecond: Float = 240f,
     onPlayheadScrub: (Double) -> Unit,
@@ -133,10 +133,28 @@ fun InteractiveWaveformCanvas(
 
     var lastHapticBucket by remember { mutableFloatStateOf(-1f) }
 
+    // Auto-normalize visual waveform gain from peakData so quiet UNPROCESSED recordings look vivid
+    val visualGain = remember(peakData) {
+        val sample = peakData?.coarsePeaks
+        if (sample == null || sample.isEmpty()) {
+            1f
+        } else {
+            var maxPeak = 0f
+            for (v in sample) {
+                if (v > maxPeak) maxPeak = v
+            }
+            if (maxPeak > 0.004f) {
+                (0.95f / maxPeak).coerceIn(1.0f, 16.0f)
+            } else {
+                1.0f
+            }
+        }
+    }
+
     val rulerTextStyle = remember(palette.rulerTextColor) {
         TextStyle(
             color = palette.rulerTextColor,
-            fontSize = 10.sp,
+            fontSize = 9.sp,
             fontFamily = FontFamily.Monospace,
             fontFeatureSettings = "tnum"
         )
@@ -176,7 +194,6 @@ fun InteractiveWaveformCanvas(
                         var target = ActiveDragTarget.NONE
                         var totalMoved = 0f
 
-                        // Check if user grabbed Selection In or Out handle
                         val sel = currentSelection
                         if (sel != null && currentOnSelection != null) {
                             val startX = centerX + ((sel.startSec - currentPlayhead) * pxPerSecInitial).toFloat()
@@ -254,7 +271,6 @@ fun InteractiveWaveformCanvas(
                             }
                         }
 
-                        // Handle clean single tap: select tapped overlay OR seek playhead to tapped time
                         val elapsedMs = System.currentTimeMillis() - downTimeMs
                         if (target == ActiveDragTarget.NONE && totalMoved <= tapSlopPx && elapsedMs < 320L) {
                             val tappedSec = (currentPlayhead + (downPos.x - centerX) / pxPerSecInitial)
@@ -274,10 +290,10 @@ fun InteractiveWaveformCanvas(
             val canvasWidth = size.width
             val canvasHeight = size.height
             val centerX = canvasWidth / 2f
-            val rulerHeight = 18.dp.toPx()
-            val waveTop = rulerHeight + 4.dp.toPx()
+            val rulerHeight = 20.dp.toPx()
+            val waveTop = rulerHeight + 6.dp.toPx()
             val waveBottom = canvasHeight - 6.dp.toPx()
-            val waveHeight = max(10f, waveBottom - waveTop)
+            val waveHeight = max(16f, waveBottom - waveTop)
             val waveCenterY = waveTop + waveHeight / 2f
             val pxPerSec = dpPerSecond.dp.toPx().coerceAtLeast(1f)
 
@@ -307,8 +323,8 @@ fun InteractiveWaveformCanvas(
                 if (x in -20f..(canvasWidth + 20f)) {
                     drawLine(
                         color = palette.centerLineColor,
-                        start = Offset(x, rulerHeight - 4.dp.toPx()),
-                        end = Offset(x, rulerHeight),
+                        start = Offset(x, rulerHeight - 3.dp.toPx()),
+                        end = Offset(x, rulerHeight + 1.dp.toPx()),
                         strokeWidth = 1.dp.toPx()
                     )
                     val label = formatRulerTime(t, tickStepSec < 1.0)
@@ -321,14 +337,14 @@ fun InteractiveWaveformCanvas(
                 t += tickStepSec
             }
 
-            // 3. Multi-Resolution LOD Peak Bars (visible window only)
+            // 3. Multi-Resolution LOD Studio Waveform Bars (Normalized + Perceptual Curve)
             val (rate, peaks) = peakData.selectLevel(dpPerSecond)
             if (peaks.isNotEmpty()) {
                 val startIdx = max(0, floor(visibleStartSec * rate).toInt())
                 val endIdx = min(peaks.lastIndex, ceil(visibleEndSec * rate).toInt())
                 val barSpacingPx = pxPerSec / rate.toFloat()
-                val step = max(1, ceil(3.dp.toPx() / max(0.1f, barSpacingPx)).toInt())
-                val barWidth = (barSpacingPx * step * 0.62f).coerceIn(1.8.dp.toPx(), 4.5.dp.toPx())
+                val step = max(1, ceil(3.2.dp.toPx() / max(0.1f, barSpacingPx)).toInt())
+                val barWidth = (barSpacingPx * step * 0.66f).coerceIn(2.dp.toPx(), 4.5.dp.toPx())
                 val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
 
                 var idx = startIdx - (startIdx % step)
@@ -343,7 +359,9 @@ fun InteractiveWaveformCanvas(
                     val sec = idx.toDouble() / rate.toDouble()
                     val x = centerX + ((sec - playheadSec) * pxPerSec).toFloat()
                     if (x in -barWidth..(canvasWidth + barWidth)) {
-                        val barHalfH = max(2.dp.toPx(), (peakVal * waveHeight * 0.46f))
+                        val boosted = (peakVal * visualGain).coerceIn(0f, 1f)
+                        val shaped = if (boosted <= 0.01f) 0.03f else boosted.toDouble().pow(0.68).toFloat()
+                        val barHalfH = max(2.dp.toPx(), shaped * waveHeight * 0.47f)
                         val isPast = sec <= playheadSec
                         drawRoundRect(
                             color = if (isPast) palette.barActiveColor else palette.barDimmedColor,
@@ -380,7 +398,6 @@ fun InteractiveWaveformCanvas(
                     size = Size(width, waveHeight)
                 )
 
-                // Top accent bar & side edges
                 drawRect(
                     color = border,
                     topLeft = Offset(leftX, waveTop),
@@ -417,7 +434,7 @@ fun InteractiveWaveformCanvas(
                 }
 
                 val handleW = 10.dp.toPx()
-                val handleH = 26.dp.toPx()
+                val handleH = 28.dp.toPx()
                 val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f)
 
                 if (startX in -handleW..(canvasWidth + handleW)) {
@@ -453,17 +470,17 @@ fun InteractiveWaveformCanvas(
                 }
             }
 
-            // 6. Fixed Centered Red Playhead
+            // 6. Fixed Centered Red Playhead (starts cleanly below ruler text)
             drawLine(
                 color = palette.playheadRed,
-                start = Offset(centerX, rulerHeight - 2.dp.toPx()),
+                start = Offset(centerX, waveTop - 2.dp.toPx()),
                 end = Offset(centerX, canvasHeight),
                 strokeWidth = 2.dp.toPx()
             )
             drawCircle(
                 color = palette.playheadRed,
                 radius = 4.dp.toPx(),
-                center = Offset(centerX, rulerHeight)
+                center = Offset(centerX, waveTop - 2.dp.toPx())
             )
         }
     }
