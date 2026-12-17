@@ -109,7 +109,6 @@ fun StudioRootScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Relay status messages cleanly into one shared snackbar
     LaunchedEffect(hubState.statusMessage) {
         hubState.statusMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -379,80 +378,87 @@ private fun FloatingIslandNavBar(
         border = BorderStroke(1.dp, studio.out),
         shadowElevation = 6.dp
     ) {
+        // Measure bounded width FIRST before applying horizontalScroll to inner Box
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .horizontalScroll(rememberScrollState())
                 .padding(4.dp)
         ) {
-            val itemWidth = maxOf(maxWidth / tabs.size, 84.dp)
+            val safeWidth = if (constraints.hasBoundedWidth) maxWidth else 270.dp
+            val itemWidth = maxOf(safeWidth / tabs.size, 84.dp)
             val pillOffsetX by animateDpAsState(
                 targetValue = itemWidth * selectedIdx,
                 animationSpec = tween(durationMillis = 260, easing = StudioEase),
                 label = "activeNavPillOffset"
             )
 
-            // Animated Sliding Active Pill
             Box(
                 modifier = Modifier
-                    .offset(x = pillOffsetX)
-                    .width(itemWidth)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(studio.accContainer)
-            )
-
-            Row(
-                modifier = Modifier.fillMaxHeight(),
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxSize()
+                    .horizontalScroll(rememberScrollState())
             ) {
-                tabs.forEach { tab ->
-                    val isSelected = tab == currentTab
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (isSelected) 1.18f else 1.0f,
-                        animationSpec = tween(durationMillis = 260, easing = StudioEase),
-                        label = "navIconScale_${tab.name}"
-                    )
-                    val iconLiftY by animateDpAsState(
-                        targetValue = if (isSelected) (-1).dp else 0.dp,
-                        animationSpec = tween(durationMillis = 260, easing = StudioEase),
-                        label = "navIconLift_${tab.name}"
-                    )
+                // Animated Sliding Active Pill
+                Box(
+                    modifier = Modifier
+                        .offset(x = pillOffsetX)
+                        .width(itemWidth)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(studio.accContainer)
+                )
 
-                    Row(
-                        modifier = Modifier
-                            .width(itemWidth)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = { onSelectTab(tab) }
-                            ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.label,
-                            tint = if (isSelected) studio.acc else studio.txt2,
+                Row(
+                    modifier = Modifier.fillMaxHeight(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    tabs.forEach { tab ->
+                        val isSelected = tab == currentTab
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (isSelected) 1.18f else 1.0f,
+                            animationSpec = tween(durationMillis = 260, easing = StudioEase),
+                            label = "navIconScale_${tab.name}"
+                        )
+                        val iconLiftY by animateDpAsState(
+                            targetValue = if (isSelected) (-1).dp else 0.dp,
+                            animationSpec = tween(durationMillis = 260, easing = StudioEase),
+                            label = "navIconLift_${tab.name}"
+                        )
+
+                        Row(
                             modifier = Modifier
-                                .size(19.dp)
-                                .graphicsLayer {
-                                    scaleX = iconScale
-                                    scaleY = iconScale
-                                    translationY = iconLiftY.toPx()
-                                }
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (isSelected) studio.acc else studio.txt2,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                                .width(itemWidth)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { onSelectTab(tab) }
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = if (isSelected) studio.acc else studio.txt2,
+                                modifier = Modifier
+                                    .size(19.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                        translationY = iconLiftY.toPx()
+                                    }
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isSelected) studio.acc else studio.txt2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
