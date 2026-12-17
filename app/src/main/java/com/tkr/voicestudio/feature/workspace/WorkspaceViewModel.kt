@@ -40,12 +40,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -282,7 +280,6 @@ class WorkspaceViewModel(
     )
 
     init {
-        // Restore script position & initial top view
         viewModelScope.launch {
             combine(
                 projectFlow,
@@ -302,7 +299,6 @@ class WorkspaceViewModel(
             }
         }
 
-        // Automatically keep main ExoPlayer & LOD Waveform Peaks synced with persisted active asset
         viewModelScope.launch {
             uiState.map { Triple(it.activeAudioAsset, it.project?.lastPlayheadSec ?: 0.0, it.project?.activeMode) }
                 .distinctUntilChanged { old, new -> old.first?.id == new.first?.id && old.first?.filePath == new.first?.filePath }
@@ -327,14 +323,12 @@ class WorkspaceViewModel(
                 }
         }
 
-        // Keep ExoPlayer cut-skipping regions synchronized in real time
         viewModelScope.launch {
             cutRegionsFlow.collectLatest { cuts ->
                 mainPlayer.setCutRegions(cuts.map { AudioTimeRange(it.startSec, it.endSec) })
             }
         }
 
-        // Clear previewing take ID when preview playback stops
         viewModelScope.launch {
             takePreviewPlaybackState.collectLatest { st ->
                 if (!st.isPlaying && _previewingTakeId.value != null && st.positionSec >= st.durationSec - 0.05 && st.durationSec > 0.0) {
@@ -380,7 +374,6 @@ class WorkspaceViewModel(
         _statusMessage.value = null
     }
 
-    // === WORKSPACE MODE & PERSISTENCE ===
     fun switchMode(mode: String) {
         viewModelScope.launch {
             if (meterState.value.isRecording) {
@@ -392,7 +385,6 @@ class WorkspaceViewModel(
             takePreviewPlayer.pause()
             _previewingTakeId.value = null
 
-            // In Stage 2 SRT, disable Stage 1 Red Cut skipping if using Enhanced Master
             mainPlayer.setSkipCutsEnabled(mode == WorkspaceMode.STAGE1_AUDIO)
             repo.projectDao.updateActiveMode(projectId, mode)
         }
@@ -432,7 +424,6 @@ class WorkspaceViewModel(
         }
     }
 
-    // === RECORDER MODE: TELEPROMPTER & TAKES ===
     fun setRecorderTopView(view: RecorderTopView) {
         _recorderTopView.value = view
     }
@@ -532,7 +523,8 @@ class WorkspaceViewModel(
             val res = recorder.startRecording(
                 outputFile = takeFile,
                 preferUnprocessed = settings.preferUnprocessedMic,
-                requestedBitDepth = settings.recordingBitDepth
+                requestedBitDepth = settings.recordingBitDepth,
+                gainDb = settings.recordingGainDb
             )
             res.onFailure { err ->
                 _statusMessage.value = err.message ?: "Recording စတင်မရပါ။"
@@ -568,7 +560,6 @@ class WorkspaceViewModel(
 
                     if (retake != null) {
                         if (action == TakeStatus.SAVED_GREEN) {
-                            // Save replaces original take at its exact orderIndex
                             val replacement = TakeItemEntity(
                                 id = UUID.randomUUID().toString(),
                                 projectId = projectId,
@@ -585,7 +576,6 @@ class WorkspaceViewModel(
                             repo.saveTake(replacement)
                             _statusMessage.value = "Retake ဖြင့် အစားထိုးသိမ်းပြီးပါပြီ။"
                         } else {
-                            // Mark keeps alongside original take for A/B comparison
                             val nextOrder = repo.takeDao.getNextOrderIndex(projectId)
                             val marked = TakeItemEntity(
                                 id = UUID.randomUUID().toString(),
@@ -690,10 +680,6 @@ class WorkspaceViewModel(
         }
     }
 
-    /**
-     * Direct Stitch to Stage 1:
-     * Stitches ordered takes WITHOUT auto-trimming using 15ms triangular micro-crossfade -> ProjectTitle_RawMaster.wav
-     */
     fun stitchTakesToStage1(includeMarkedTakes: Boolean = false) {
         val st = uiState.value
         val project = st.project ?: return
@@ -746,7 +732,6 @@ class WorkspaceViewModel(
         }
     }
 
-    // === STAGE 1 & STAGE 2: PERSISTENT AUDIO IMPORT & ADOBE ENHANCE ROUND-TRIP ===
     fun importExternalAudio(uri: Uri, targetRole: String) {
         viewModelScope.launch {
             val res = repo.importAudioIntoProjectSlot(projectId = projectId, uri = uri, role = targetRole)
@@ -765,7 +750,6 @@ class WorkspaceViewModel(
         }
     }
 
-    // === WAVEFORM PLAYBACK, ZOOM & SELECTION CONTROLS ===
     fun scrubPlayhead(sec: Double) = mainPlayer.seekToSec(sec)
     fun toggleMainPlayPause() = mainPlayer.togglePlayPause()
     fun pauseAllPlayback() {
@@ -823,7 +807,6 @@ class WorkspaceViewModel(
         scrubPlayhead(if (toEnd) sel.endSec else sel.startSec)
     }
 
-    // === NON-DESTRUCTIVE CUTS, LOCKS & UNDO/REDO ===
     private fun pushUndoSnapshot() {
         val st = uiState.value
         undoStack.addLast(RegionSnapshot(st.cutRegions, st.lockRegions))
@@ -964,7 +947,6 @@ class WorkspaceViewModel(
         }
     }
 
-    // === SILENCE-EDGE TRIM (FFmpeg silencedetect + LOCK PROTECTION) ===
     fun toggleSilenceEdgeTrim() {
         val project = uiState.value.project ?: return
         val nextEnabled = !project.silenceEdgeEnabled
@@ -1056,14 +1038,12 @@ class WorkspaceViewModel(
                 keepGapSec = keepGapSec
             )
             if (project.silenceEdgeEnabled) {
-                // Re-run detect with updated thresholds
                 repo.projectDao.updateSilenceConfig(projectId, false, thresholdDb, minDurSec, keepGapSec)
                 toggleSilenceEdgeTrim()
             }
         }
     }
 
-    // === STAGE 1 ROUGH STT & STAGE 2 DUAL-PROVIDER SRT ===
     fun updateProjectSttSettings(providerOverride: String?, languageCode: String) {
         viewModelScope.launch {
             repo.projectDao.updateSttConfig(projectId, providerOverride, languageCode)
@@ -1199,7 +1179,6 @@ class WorkspaceViewModel(
         }
     }
 
-    // === STAGE 2 SRT EDITING, IMPORT & PASTE ===
     fun importSrtFromUri(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val textRes = runCatching {
@@ -1330,7 +1309,6 @@ class WorkspaceViewModel(
         }
     }
 
-    // === EXPORTS TO Download/TKR Voice Studio/<ProjectTitle>.* ===
     fun renderAndExportStage1ForAdobeEnhance(exportAsMp3: Boolean = false) {
         val st = uiState.value
         val project = st.project ?: return
