@@ -3,6 +3,7 @@ package com.tkr.voicestudio.core.engine.stt
 import android.util.Base64
 import com.tkr.voicestudio.core.engine.audio.FfmpegAudioEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -23,9 +24,9 @@ class SttEngineException(message: String) : Exception(message)
 
 /**
  * Zero-dependency Gemini Dynamic Model Audio STT Engine:
- * - Live fetches available generateContent Gemini models from API (supports Custom Proxy URL)
+ * - Live fetches audio-capable generateContent Gemini models (excludes image/video/robotics/embedding models)
+ * - Automatic retry with backoff on transient HTTP 503 / 429 high-demand spikes
  * - Compresses audio to 32kbps mono 16kHz MP3 via FfmpegAudioEngine with 19MB payload guard
- * - Structured JSON array output with resilient timestamp & SRT fallback parser
  */
 class GeminiSttEngine(
     private val ffmpegEngine: FfmpegAudioEngine
@@ -33,7 +34,22 @@ class GeminiSttEngine(
     companion object {
         private const val DEFAULT_HOST = "https://generativelanguage.googleapis.com"
         private const val MAX_INLINE_AUDIO_BYTES = 19 * 1024 * 1024
+        private const val MAX_TRANSIENT_RETRIES = 2
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        private val EXCLUDED_MODEL_KEYWORDS = listOf(
+            "embedding",
+            "nano-banana",
+            "imagen",
+            "veo",
+            "robotics",
+            "tts",
+            "image",
+            "aqa",
+            "gemma",
+            "computer-use",
+            "deep-research"
+        )
     }
 
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -94,18 +110,35 @@ class GeminiSttEngine(
                     if (!supportsGen) continue
 
                     val id = normalizeModelId(name, "")
-                    if (id.startsWith("gemini-") && !id.contains("embedding", ignoreCase = true)) {
+                    val lower = id.lowercase()
+                    val isExcluded = EXCLUDED_MODEL_KEYWORDS.any { lower.contains(it) }
+                    if (lower.startsWith("gemini-") && !isExcluded) {
                         found.add(id)
                     }
                 }
 
-                found.sortDescending()
-                Result.success(found.distinct())
+                // Prioritize practical STT models (flash-lite / flash / transcribe / pro) first
+                val prioritized = found.distinct().sortedWith(
+                    compareBy<String> { modelSortTier(it) }.thenByDescending { it }
+                )
+                Result.success(prioritized)
             }
         } catch (e: IOException) {
             Result.failure(SttEngineException("Network Error (${e.message})။ VPN စစ်ဆေးပါ။"))
         } catch (e: Exception) {
             Result.failure(SttEngineException(e.message ?: "Model list ဖတ်မရပါ။"))
+        }
+    }
+
+    private fun modelSortTier(id: String): Int {
+        val lower = id.lowercase()
+        return when {
+            lower.contains("transcribe") -> 0
+            lower.contains("flash-lite") -> 1
+            lower.contains("flash") && !lower.contains("preview") -> 2
+            lower.contains("flash") -> 3
+            lower.contains("pro") && !lower.contains("preview") -> 4
+            else -> 5
         }
     }
 
@@ -192,40 +225,63 @@ class GeminiSttEngine(
 
             val baseHost = resolveBaseHost(proxyUrl)
             val endpoint = "$baseHost/v1beta/models/$resolvedModel:generateContent?key=$cleanKey"
+            val payloadStr = payload.toString()
 
-            onStatus?.invoke("Transcribing with $resolvedModel...")
-            val request = Request.Builder()
-                .url(endpoint)
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .build()
+            var attempt = 0
+            while (true) {
+                onStatus?.invoke(
+                    if (attempt == 0) "Transcribing with $resolvedModel..."
+                    else "Retrying $resolvedModel ($attempt/$MAX_TRANSIENT_RETRIES)..."
+                )
 
-            client.newCall(request).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    if (body.contains("location is not supported", ignoreCase = true)) {
+                val request = Request.Builder()
+                    .url(endpoint)
+                    .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+
+                client.newCall(request).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+
+                    if (!resp.isSuccessful) {
+                        val isTransient = resp.code == 503 || resp.code == 429 || resp.code == 500
+                        if (isTransient && attempt < MAX_TRANSIENT_RETRIES) {
+                            attempt++
+                            val waitMs = attempt * 3000L
+                            onStatus?.invoke("Server busy (HTTP ${resp.code}), retrying in ${waitMs / 1000}s...")
+                            delay(waitMs)
+                            return@use
+                        }
+
+                        if (body.contains("location is not supported", ignoreCase = true)) {
+                            return@withContext Result.failure(
+                                SttEngineException("Region ကန့်သတ်ချက်ကြောင့် ချိတ်ဆက်မရပါ။ VPN ခဏဖွင့်ပါ သို့မဟုတ် Proxy URL ထည့်ပါ။")
+                            )
+                        }
+                        if (resp.code == 503 || resp.code == 429) {
+                            return@withContext Result.failure(
+                                SttEngineException("$resolvedModel လက်ရှိလူသုံးများနေပါသည် (HTTP ${resp.code})။ ခဏနေမှပြန်စမ်းပါ သို့မဟုတ် Settings တွင် တခြား Flash-Lite model ပြောင်းရွေးပါ။")
+                            )
+                        }
+                        val snippet = if (body.length > 260) "${body.take(260)}..." else body
                         return@withContext Result.failure(
-                            SttEngineException("Region ကန့်သတ်ချက်ကြောင့် ချိတ်ဆက်မရပါ။ VPN ခဏဖွင့်ပါ သို့မဟုတ် Proxy URL ထည့်ပါ။")
+                            SttEngineException("Gemini API Error (HTTP ${resp.code}): $snippet")
                         )
                     }
-                    val snippet = if (body.length > 260) "${body.take(260)}..." else body
-                    return@withContext Result.failure(
-                        SttEngineException("Gemini API Error (HTTP ${resp.code}): $snippet")
-                    )
-                }
 
-                val rawText = extractCandidateText(body)
-                if (rawText.isEmpty()) {
-                    return@withContext Result.failure(SttEngineException("Gemini မှ စာသားရလဒ် မပြန်လာပါ။"))
-                }
+                    val rawText = extractCandidateText(body)
+                    if (rawText.isEmpty()) {
+                        return@withContext Result.failure(SttEngineException("Gemini မှ စာသားရလဒ် မပြန်လာပါ။"))
+                    }
 
-                val cues = parseCuesFromOutput(rawText)
-                if (cues.isEmpty()) {
-                    return@withContext Result.failure(
-                        SttEngineException("Timestamp စာသားများကို Parse လုပ်မရပါ။ ထပ်မံစမ်းကြည့်ပါ။")
-                    )
-                }
+                    val cues = parseCuesFromOutput(rawText)
+                    if (cues.isEmpty()) {
+                        return@withContext Result.failure(
+                            SttEngineException("Timestamp စာသားများကို Parse လုပ်မရပါ။ ထပ်မံစမ်းကြည့်ပါ။")
+                        )
+                    }
 
-                Result.success(cues)
+                    return@withContext Result.success(cues)
+                }
             }
         } catch (e: IOException) {
             Result.failure(
