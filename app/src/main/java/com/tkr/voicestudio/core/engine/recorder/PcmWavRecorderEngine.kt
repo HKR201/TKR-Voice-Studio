@@ -24,7 +24,9 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 data class RecorderMeterState(
     val isRecording: Boolean = false,
@@ -33,7 +35,7 @@ data class RecorderMeterState(
     val peakNormalized: Float = 0f,
     val dbfs: Float = -60f,
     val isClipping: Boolean = false,
-    val actualSourceName: String = "UNPROCESSED",
+    val actualSourceName: String = "MIC",
     val actualBitDepth: Int = 16,
     val sampleRate: Int = 48000,
     val recentBars: List<Float> = List(36) { 0f }
@@ -49,10 +51,9 @@ data class RecordedTakeResult(
 
 /**
  * Zero-dependency studio WAV recorder engine.
- * - Prefers MediaRecorder.AudioSource.UNPROCESSED (disables OEM AGC/NS/AEC for Adobe Enhance fidelity),
- *   automatically falling back to MIC if unsupported.
- * - Captures 48kHz mono PCM WAV (16-bit or 24-bit on Android 12+ with graceful 16-bit fallback).
- * - Emits throttled (~25fps) meter updates via StateFlow for low battery & UI overhead.
+ * - Supports MIC (full hardware preamp loudness) or UNPROCESSED (raw, minimal DSP).
+ * - Optional clean Digital Input Gain (0dB to +24dB) with smooth tanh soft-limiter
+ *   to boost quiet mics/UNPROCESSED capture without harsh digital clipping.
  */
 class PcmWavRecorderEngine {
 
@@ -75,14 +76,15 @@ class PcmWavRecorderEngine {
     private var recordJob: Job? = null
     private var activeFile: File? = null
     private var activeBitDepth: Int = 16
-    private var activeSourceLabel: String = "UNPROCESSED"
+    private var activeSourceLabel: String = "MIC"
     private var totalPcmBytesWritten: Long = 0L
 
     @SuppressLint("MissingPermission")
     suspend fun startRecording(
         outputFile: File,
-        preferUnprocessed: Boolean = true,
-        requestedBitDepth: Int = 16
+        preferUnprocessed: Boolean = false,
+        requestedBitDepth: Int = 16,
+        gainDb: Float = 0f
     ): Result<Unit> = withContext(Dispatchers.IO) {
         if (recordingFlag) {
             return@withContext Result.failure(IllegalStateException("Recorder is already active."))
@@ -97,6 +99,13 @@ class PcmWavRecorderEngine {
             )
 
         val (audioRecord, bitDepth, sourceLabel, bufferSizeBytes) = initResult
+        val clampedGainDb = gainDb.coerceIn(0f, 24f)
+        val linearGain = if (clampedGainDb > 0.05f) {
+            10.0.pow(clampedGainDb.toDouble() / 20.0)
+        } else {
+            1.0
+        }
+
         activeFile = outputFile
         activeBitDepth = bitDepth
         activeSourceLabel = sourceLabel
@@ -125,7 +134,6 @@ class PcmWavRecorderEngine {
             try {
                 FileOutputStream(outputFile).use { fos ->
                     BufferedOutputStream(fos, 32 * 1024).use { bos ->
-                        // Write 44-byte placeholder RIFF WAV header
                         bos.write(buildWavHeader(0L, SAMPLE_RATE_HZ, CHANNELS, bitDepth))
 
                         audioRecord.startRecording()
@@ -133,6 +141,10 @@ class PcmWavRecorderEngine {
                         while (recordingFlag && isActive) {
                             val bytesRead = audioRecord.read(readBuffer, 0, readBuffer.size)
                             if (bytesRead > 0) {
+                                if (linearGain > 1.001) {
+                                    applyGainWithSoftLimiter(readBuffer, bytesRead, bitDepth, linearGain)
+                                }
+
                                 bos.write(readBuffer, 0, bytesRead)
                                 totalPcmBytesWritten += bytesRead
 
@@ -242,6 +254,53 @@ class PcmWavRecorderEngine {
         )
     }
 
+    private fun applyGainWithSoftLimiter(
+        buffer: ByteArray,
+        length: Int,
+        bitDepth: Int,
+        linearGain: Double
+    ) {
+        if (bitDepth == 24) {
+            var i = 0
+            val maxVal = 8388607.0
+            while (i + 2 < length) {
+                val b0 = buffer[i].toInt() and 0xFF
+                val b1 = buffer[i + 1].toInt() and 0xFF
+                val b2 = buffer[i + 2].toInt()
+                val raw = (b2 shl 16) or (b1 shl 8) or b0
+                val boosted = (raw / maxVal) * linearGain
+                val limited = softLimit(boosted)
+                val outInt = (limited * maxVal).toInt().coerceIn(-8388608, 8388607)
+                buffer[i] = (outInt and 0xFF).toByte()
+                buffer[i + 1] = ((outInt shr 8) and 0xFF).toByte()
+                buffer[i + 2] = ((outInt shr 16) and 0xFF).toByte()
+                i += 3
+            }
+        } else {
+            var i = 0
+            val maxVal = 32767.0
+            while (i + 1 < length) {
+                val lo = buffer[i].toInt() and 0xFF
+                val hi = buffer[i + 1].toInt()
+                val raw = (hi shl 8) or lo
+                val boosted = (raw / maxVal) * linearGain
+                val limited = softLimit(boosted)
+                val outInt = (limited * maxVal).toInt().coerceIn(-32768, 32767)
+                buffer[i] = (outInt and 0xFF).toByte()
+                buffer[i + 1] = ((outInt shr 8) and 0xFF).toByte()
+                i += 2
+            }
+        }
+    }
+
+    private fun softLimit(x: Double): Double {
+        val ax = abs(x)
+        if (ax <= 0.85) return x
+        val sign = if (x >= 0.0) 1.0 else -1.0
+        val knee = 0.85 + 0.14 * tanh((ax - 0.85) / 0.14)
+        return sign * knee.coerceAtMost(0.995)
+    }
+
     private data class AudioRecordSetup(
         val record: AudioRecord,
         val bitDepth: Int,
@@ -255,8 +314,13 @@ class PcmWavRecorderEngine {
         requestedBitDepth: Int
     ): AudioRecordSetup? {
         val sources = buildList {
-            if (preferUnprocessed) add(MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED")
-            add(MediaRecorder.AudioSource.MIC to "MIC")
+            if (preferUnprocessed) {
+                add(MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED")
+                add(MediaRecorder.AudioSource.MIC to "MIC")
+            } else {
+                add(MediaRecorder.AudioSource.MIC to "MIC")
+                add(MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_REC")
+            }
         }
 
         val encodings = buildList {
@@ -315,11 +379,11 @@ class PcmWavRecorderEngine {
 
         if (bitDepth == 24) {
             var i = 0
-            val maxVal = 8388608.0 // 2^23
+            val maxVal = 8388608.0
             while (i + 2 < length) {
                 val b0 = buffer[i].toInt() and 0xFF
                 val b1 = buffer[i + 1].toInt() and 0xFF
-                val b2 = buffer[i + 2].toInt() // sign-extended high byte
+                val b2 = buffer[i + 2].toInt()
                 val sample = (b2 shl 16) or (b1 shl 8) or b0
                 val norm = abs(sample / maxVal).coerceIn(0.0, 1.0)
                 if (norm > peak) peak = norm
@@ -329,7 +393,7 @@ class PcmWavRecorderEngine {
             }
         } else {
             var i = 0
-            val maxVal = 32768.0 // 2^15
+            val maxVal = 32768.0
             while (i + 1 < length) {
                 val lo = buffer[i].toInt() and 0xFF
                 val hi = buffer[i + 1].toInt()
@@ -346,7 +410,6 @@ class PcmWavRecorderEngine {
 
         val rms = sqrt(sumSq / sampleCount).coerceIn(0.0, 1.0)
         val dbfs = if (rms <= 1e-6) -60f else (20.0 * log10(rms)).toFloat().coerceIn(-60f, 0f)
-        // Perceptual visual boost so normal speaking levels (-18dB..-6dB) look lively on meter
         val visualRms = ((dbfs + 54f) / 54f).coerceIn(0f, 1f)
 
         return PcmLevelStats(
@@ -371,8 +434,8 @@ class PcmWavRecorderEngine {
         header.putInt(totalDataLen.toInt())
         header.put("WAVE".toByteArray(Charsets.US_ASCII))
         header.put("fmt ".toByteArray(Charsets.US_ASCII))
-        header.putInt(16) // PCM fmt chunk size
-        header.putShort(1.toShort()) // AudioFormat = 1 (PCM)
+        header.putInt(16)
+        header.putShort(1.toShort())
         header.putShort(channels.toShort())
         header.putInt(sampleRate)
         header.putInt(byteRate)
