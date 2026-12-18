@@ -54,6 +54,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -98,6 +99,22 @@ import com.tkr.voicestudio.data.local.db.TakeStatus
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.roundToInt
+
+private enum class ActReadiness {
+    GREEN,  // Meets estimated duration (>= 85%)
+    AMBER,  // Close (55%..84%) or only Marked/Draft takes exist
+    RED     // Far below target (< 55% or 0s)
+}
+
+private data class ActDurationSummary(
+    val actNo: Int,
+    val actTitle: String,
+    val estDurationSec: Int,
+    val savedSec: Double,
+    val markedSec: Double,
+    val readiness: ActReadiness
+)
 
 @Composable
 fun RecorderModeContent(
@@ -121,7 +138,7 @@ fun RecorderModeContent(
         }
     }
 
-    val mdPicker = rememberLauncherForActivityResult(
+    val scriptFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.readMarkdownUriAndSave(uri)
@@ -151,7 +168,6 @@ fun RecorderModeContent(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Auto-hides on long paragraphs to maximize Teleprompter reading height
         AnimatedVisibility(visible = !hideContextStrip) {
             RecorderContextStrip(
                 state = state,
@@ -174,7 +190,7 @@ fun RecorderModeContent(
                     if (state.scriptBlocks.isEmpty()) {
                         LiveMeterDisplayCard(
                             meter = meter,
-                            hint = "No .md script loaded — Live Audio Meter active",
+                            hint = "No .json / .md script loaded — Live Audio Meter active",
                             onAddScript = { showPasteScriptDialog = true }
                         )
                     } else {
@@ -212,6 +228,7 @@ fun RecorderModeContent(
                 RecorderTopView.TAKES -> {
                     TakeStackDisplayCard(
                         takes = state.takes,
+                        scriptBlocks = state.scriptBlocks,
                         activeAnchorKey = state.scriptBlocks.getOrNull(state.activeBlockIndex)?.anchorKey,
                         previewingTakeId = state.previewingTakeId,
                         isPreviewPlaying = takePreviewPlayback.isPlaying,
@@ -256,28 +273,28 @@ fun RecorderModeContent(
     }
 
     if (showPasteScriptDialog) {
-        var mdText by remember { mutableStateOf(state.scriptDocument?.rawMarkdown ?: "") }
+        var scriptText by remember { mutableStateOf(state.scriptDocument?.rawMarkdown ?: "") }
         AlertDialog(
             onDismissRequest = { showPasteScriptDialog = false },
             containerColor = studio.pill,
-            title = { Text("Director Script (.md)", color = studio.txt) },
+            title = { Text("Director Script (.json / .md)", color = studio.txt) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
                         onClick = {
                             showPasteScriptDialog = false
-                            mdPicker.launch(arrayOf("text/*", "application/octet-stream"))
+                            scriptFilePicker.launch(arrayOf("application/json", "text/*", "application/octet-stream"))
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Import .md File")
+                        Text("Import .json or .md File")
                     }
                     OutlinedTextField(
-                        value = mdText,
-                        onValueChange = { mdText = it },
-                        label = { Text("Paste Markdown ([Pause], [Breath], **Bold**)") },
+                        value = scriptText,
+                        onValueChange = { scriptText = it },
+                        label = { Text("Paste Act JSON or Markdown") },
                         minLines = 5,
                         maxLines = 8,
                         modifier = Modifier.fillMaxWidth()
@@ -287,7 +304,7 @@ fun RecorderModeContent(
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.importOrReplaceMarkdownScript(mdText)
+                        viewModel.importOrReplaceMarkdownScript(scriptText)
                         showPasteScriptDialog = false
                     }
                 ) { Text("Load Script") }
@@ -321,13 +338,15 @@ private fun RecorderContextStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (retake != null) {
+            val startLabel = DirectorScriptParser.formatAnchorBadge(retake.startAnchorKey)
+            val endLabel = DirectorScriptParser.formatAnchorBadge(retake.endAnchorKey)
             Surface(
                 color = studio.markAmber.copy(alpha = 0.18f),
                 shape = RoundedCornerShape(999.dp),
                 border = BorderStroke(1.dp, studio.markAmber.copy(alpha = 0.45f))
             ) {
                 Text(
-                    text = "Retake: ${retake.startAnchorKey} → ${retake.endAnchorKey} (Tap para for End)",
+                    text = "Retake: $startLabel → $endLabel (Tap para for End)",
                     style = MaterialTheme.typography.labelSmall,
                     color = studio.markAmber,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -356,7 +375,7 @@ private fun RecorderContextStrip(
             FilterChip(
                 selected = state.recorderTopView == RecorderTopView.SCRIPT,
                 onClick = { onSelectTopView(RecorderTopView.SCRIPT) },
-                label = { Text(".md Script", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                label = { Text("Script", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.Description, null, modifier = Modifier.size(14.dp)) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = studio.accContainer,
@@ -389,7 +408,7 @@ private fun RecorderContextStrip(
             FilterChip(
                 selected = false,
                 onClick = onOpenScriptImport,
-                label = { Text("Edit .md", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
+                label = { Text("Edit Script", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
             )
 
             Surface(
@@ -433,7 +452,6 @@ private fun TeleprompterDisplayCard(
         }
     }
 
-    // Auto-scroll advances directly between spoken paragraphs (automatically skips headings)
     LaunchedEffect(scrollMode, autoScrollSpeed, isRecording, activeIndex) {
         if (scrollMode == ScriptScrollMode.AUTO && isRecording && activeIndex in blocks.indices) {
             val currentBlock = blocks[activeIndex]
@@ -488,7 +506,6 @@ private fun TeleprompterDisplayCard(
                 itemsIndexed(blocks, key = { _, b -> b.id }) { idx, block ->
                     val heading = isHeadingBlock(block)
                     if (heading) {
-                        // Compact non-intrusive Section Divider (skipped by Prev/Next & Auto-Scroll)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -516,8 +533,20 @@ private fun TeleprompterDisplayCard(
                         val isRetakeRange = retakeState != null &&
                             (block.anchorKey == retakeState.startAnchorKey || block.anchorKey == retakeState.endAnchorKey)
 
+                        val meta = remember(block.parsedCuesJson) {
+                            DirectorScriptParser.deserializeMeta(block.parsedCuesJson)
+                        }
                         val cues = remember(block.parsedCuesJson) {
                             DirectorScriptParser.deserializeCues(block.parsedCuesJson)
+                        }
+
+                        val headerLabel = remember(block.anchorKey, meta) {
+                            val badge = DirectorScriptParser.formatAnchorBadge(block.anchorKey)
+                            if (meta.actNo != null && meta.actTitle.isNotBlank()) {
+                                "$badge • ${meta.actTitle}"
+                            } else {
+                                badge
+                            }
                         }
 
                         val annotated = remember(block.displayText, cues, studio) {
@@ -586,14 +615,32 @@ private fun TeleprompterDisplayCard(
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = block.anchorKey.uppercase(Locale.US),
+                                        text = headerLabel,
                                         style = StudioTextStyles.tabularTimestamp,
-                                        color = if (isActive) studio.acc else studio.txt2.copy(alpha = 0.7f)
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isActive) studio.acc else studio.txt2.copy(alpha = 0.8f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    if (meta.estDurationSec > 0) {
+                                        Surface(
+                                            color = studio.pill,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, studio.out)
+                                        ) {
+                                            Text(
+                                                text = "~${DirectorScriptParser.formatDurationShort(meta.estDurationSec)}",
+                                                style = StudioTextStyles.tabularTimestamp,
+                                                color = studio.txt2,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
                                     if (linkedTakesCount > 0) {
                                         Surface(
                                             color = studio.saveGreen.copy(alpha = 0.16f),
@@ -706,7 +753,7 @@ private fun LiveMeterDisplayCard(
                         onClick = onAddScript,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
-                        Text("Add .md Script", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        Text("Add Script", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -717,6 +764,7 @@ private fun LiveMeterDisplayCard(
 @Composable
 private fun TakeStackDisplayCard(
     takes: List<TakeItemEntity>,
+    scriptBlocks: List<ScriptBlockEntity>,
     activeAnchorKey: String?,
     previewingTakeId: String?,
     isPreviewPlaying: Boolean,
@@ -730,6 +778,64 @@ private fun TakeStackDisplayCard(
 ) {
     val studio = LocalStudioColors.current
     val savedCount = takes.count { it.status == TakeStatus.SAVED_GREEN }
+    var selectedActFilter by remember { mutableStateOf<Int?>(null) }
+
+    // Build per-Act duration progress summaries (Green >=85%, Amber 55..84% or Draft-only, Red <55%)
+    val actSummaries = remember(scriptBlocks, takes) {
+        val actMetaMap = linkedMapOf<Int, Pair<String, Int>>()
+        for (block in scriptBlocks) {
+            val meta = DirectorScriptParser.deserializeMeta(block.parsedCuesJson)
+            val actNo = meta.actNo ?: DirectorScriptParser.extractActNumber(block.anchorKey) ?: continue
+            if (!actMetaMap.containsKey(actNo)) {
+                actMetaMap[actNo] = meta.actTitle to meta.estDurationSec
+            }
+        }
+        // Also include any Acts referenced by takes even if script was modified
+        for (take in takes) {
+            val actNo = DirectorScriptParser.extractActNumber(take.startAnchorId) ?: continue
+            if (!actMetaMap.containsKey(actNo)) {
+                actMetaMap[actNo] = "" to 0
+            }
+        }
+
+        actMetaMap.entries.sortedBy { it.key }.map { (actNo, titleAndEst) ->
+            val actTakes = takes.filter { DirectorScriptParser.extractActNumber(it.startAnchorId) == actNo }
+            val savedSec = actTakes.filter { it.status == TakeStatus.SAVED_GREEN }.sumOf { it.durationSec }
+            val markedSec = actTakes.filter { it.status != TakeStatus.SAVED_GREEN }.sumOf { it.durationSec }
+            val estSec = titleAndEst.second
+
+            val readiness = when {
+                estSec > 0 -> {
+                    val ratio = savedSec / estSec.toDouble()
+                    when {
+                        ratio >= 0.85 -> ActReadiness.GREEN
+                        ratio >= 0.55 || (savedSec == 0.0 && markedSec > 0.0) -> ActReadiness.AMBER
+                        else -> ActReadiness.RED
+                    }
+                }
+                savedSec > 0.0 -> ActReadiness.GREEN
+                markedSec > 0.0 -> ActReadiness.AMBER
+                else -> ActReadiness.RED
+            }
+
+            ActDurationSummary(
+                actNo = actNo,
+                actTitle = titleAndEst.first,
+                estDurationSec = estSec,
+                savedSec = savedSec,
+                markedSec = markedSec,
+                readiness = readiness
+            )
+        }
+    }
+
+    val displayedTakes = remember(takes, selectedActFilter) {
+        if (selectedActFilter == null) {
+            takes
+        } else {
+            takes.filter { DirectorScriptParser.extractActNumber(it.startAnchorId) == selectedActFilter }
+        }
+    }
 
     Surface(
         color = studio.surf,
@@ -738,10 +844,104 @@ private fun TakeStackDisplayCard(
         modifier = Modifier.fillMaxSize()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (takes.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            // === TRAFFIC-LIGHT ACT DURATION FILTER BAR ===
+            if (actSummaries.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedActFilter == null,
+                        onClick = { selectedActFilter = null },
+                        label = {
+                            Text(
+                                text = "All (${takes.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = studio.accContainer,
+                            selectedLabelColor = studio.acc
+                        )
+                    )
+
+                    actSummaries.forEach { summary ->
+                        val statusColor = when (summary.readiness) {
+                            ActReadiness.GREEN -> studio.saveGreen
+                            ActReadiness.AMBER -> studio.markAmber
+                            ActReadiness.RED -> studio.cutRed
+                        }
+                        val isSelected = selectedActFilter == summary.actNo
+                        val savedInt = summary.savedSec.roundToInt()
+                        val durLabel = if (summary.estDurationSec > 0) {
+                            "${savedInt}s/${summary.estDurationSec}s"
+                        } else {
+                            "${savedInt}s"
+                        }
+
+                        Surface(
+                            onClick = {
+                                selectedActFilter = if (isSelected) null else summary.actNo
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) statusColor.copy(alpha = 0.24f) else statusColor.copy(alpha = 0.11f),
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) statusColor else statusColor.copy(alpha = 0.45f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(statusColor)
+                                )
+                                Text(
+                                    text = "ACT ${summary.actNo}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = statusColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = durLabel,
+                                    style = StudioTextStyles.tabularTimestamp,
+                                    color = studio.txt,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = studio.out)
+            }
+
+            if (displayedTakes.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        text = "No takes recorded yet. Tap Record below to start.",
+                        text = if (selectedActFilter != null) {
+                            "ACT $selectedActFilter အတွက် Take မရှိသေးပါ။"
+                        } else {
+                            "No takes recorded yet. Tap Record below to start."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = studio.txt2
                     )
@@ -754,11 +954,21 @@ private fun TakeStackDisplayCard(
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(takes, key = { it.id }) { take ->
+                    items(displayedTakes, key = { it.id }) { take ->
                         val isGreen = take.status == TakeStatus.SAVED_GREEN
                         val stripeColor = if (isGreen) studio.saveGreen else studio.markAmber
                         val isLinkedActive = activeAnchorKey != null && take.startAnchorId == activeAnchorKey
                         val isThisPlaying = previewingTakeId == take.id && isPreviewPlaying
+
+                        val actBadge = remember(take.startAnchorId, take.endAnchorId) {
+                            val startFmt = DirectorScriptParser.formatAnchorBadge(take.startAnchorId)
+                            val endFmt = DirectorScriptParser.formatAnchorBadge(take.endAnchorId)
+                            when {
+                                startFmt.isEmpty() -> ""
+                                endFmt.isNotEmpty() && endFmt != startFmt -> "$startFmt → ${endFmt.removePrefix("ACT ")}"
+                                else -> startFmt
+                            }
+                        }
 
                         Surface(
                             shape = RoundedCornerShape(14.dp),
@@ -774,7 +984,7 @@ private fun TakeStackDisplayCard(
                                 Box(
                                     modifier = Modifier
                                         .width(5.dp)
-                                        .height(64.dp)
+                                        .height(66.dp)
                                         .background(stripeColor)
                                 )
 
@@ -790,7 +1000,8 @@ private fun TakeStackDisplayCard(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clickable { onTapTakeAnchor(take) }
-                                        .padding(vertical = 8.dp)
+                                        .padding(vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -812,23 +1023,26 @@ private fun TakeStackDisplayCard(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = if (isGreen) "Saved" else "Marked",
+                                            text = if (isGreen) "Saved" else "Draft",
                                             style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
                                             color = stripeColor
                                         )
-                                        if (!take.startAnchorId.isNullOrBlank()) {
-                                            val anchorRange = if (!take.endAnchorId.isNullOrBlank() && take.endAnchorId != take.startAnchorId) {
-                                                "${take.startAnchorId}→${take.endAnchorId}"
-                                            } else {
-                                                take.startAnchorId
+                                        if (actBadge.isNotEmpty()) {
+                                            Surface(
+                                                color = studio.accContainer.copy(alpha = 0.7f),
+                                                shape = RoundedCornerShape(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = actBadge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = studio.acc,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
                                             }
-                                            Text(
-                                                text = "• $anchorRange",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = studio.acc,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
                                         }
                                     }
                                 }
@@ -836,7 +1050,7 @@ private fun TakeStackDisplayCard(
                                 IconButton(onClick = { onToggleStatus(take) }, modifier = Modifier.size(34.dp)) {
                                     Icon(
                                         imageVector = if (isGreen) Icons.Rounded.Check else Icons.Rounded.Bookmark,
-                                        contentDescription = "Toggle Save/Mark",
+                                        contentDescription = "Toggle Save/Draft",
                                         tint = stripeColor,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -861,7 +1075,9 @@ private fun TakeStackDisplayCard(
                         }
                     }
                 }
+            }
 
+            if (takes.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -938,7 +1154,6 @@ private fun RecorderControlDeck(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Fixed 1-line Status / Tabular Timer
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -946,8 +1161,8 @@ private fun RecorderControlDeck(
             ) {
                 val statusLabel = when {
                     meter.isRecording -> if (retakeState != null) "● REC RETAKE" else "● RECORDING"
-                    hasPending -> if (isPendingPlaying) "▶ Previewing Take..." else "Preview Take or Save / Mark"
-                    retakeState != null -> "Retake Ready (${retakeState.startAnchorKey})"
+                    hasPending -> if (isPendingPlaying) "▶ Previewing Take..." else "Preview Take or Save / Draft"
+                    retakeState != null -> "Retake Ready (${DirectorScriptParser.formatAnchorBadge(retakeState.startAnchorKey)})"
                     else -> "Ready • ${meter.actualSourceName}"
                 }
                 Text(
@@ -975,9 +1190,6 @@ private fun RecorderControlDeck(
                 )
             }
 
-            // Row 1:
-            // - Normal/Recording: Prev · ● Record / ■ Stop · Next
-            // - Pending Review:   -2s  · ▶ Play / ❚❚ Pause · +2s
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1077,7 +1289,6 @@ private fun RecorderControlDeck(
                 }
             }
 
-            // Row 2: Zero-Lag Decision Deck (Delete · Save [Green] · Mark [Amber])
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
