@@ -8,6 +8,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.tkr.voicestudio.TkrVoiceStudioApp
 import com.tkr.voicestudio.core.engine.audio.AudioTimeRange
+import com.tkr.voicestudio.core.engine.audio.FfmpegAudioEngine
+import com.tkr.voicestudio.core.engine.recorder.PcmWavRecorderEngine
 import com.tkr.voicestudio.core.engine.recorder.RecordedTakeResult
 import com.tkr.voicestudio.core.engine.recorder.RecorderMeterState
 import com.tkr.voicestudio.core.engine.script.DirectorScriptParser
@@ -20,6 +22,7 @@ import com.tkr.voicestudio.core.engine.waveform.WaveformPeakData
 import com.tkr.voicestudio.core.service.AudioJobCoordinator
 import com.tkr.voicestudio.core.ui.waveform.WaveformSelectionRange
 import com.tkr.voicestudio.data.local.StudioSettings
+import com.tkr.voicestudio.data.local.StudioSettingsStore
 import com.tkr.voicestudio.data.local.db.AudioAssetEntity
 import com.tkr.voicestudio.data.local.db.AudioAssetRole
 import com.tkr.voicestudio.data.local.db.CutRegionEntity
@@ -65,10 +68,25 @@ data class RetakeState(
     val endAnchorKey: String
 )
 
-private data class RegionSnapshot(
-    val cuts: List<CutRegionEntity>,
-    val locks: List<LockRegionEntity>
-)
+private sealed interface WorkspaceUndoEntry {
+    data class Regions(
+        val cuts: List<CutRegionEntity>,
+        val locks: List<LockRegionEntity>
+    ) : WorkspaceUndoEntry
+
+    data class PunchInMaster(
+        val role: String,
+        val filePath: String,
+        val originalFileName: String,
+        val durationSec: Double,
+        val sampleRate: Int,
+        val bitDepth: Int,
+        val cuts: List<CutRegionEntity>,
+        val locks: List<LockRegionEntity>,
+        val stage1Cues: List<TranscriptCueEntity>,
+        val stage2Cues: List<TranscriptCueEntity>
+    ) : WorkspaceUndoEntry
+}
 
 data class WorkspaceUiState(
     val project: ProjectEntity? = null,
@@ -115,6 +133,12 @@ class WorkspaceViewModel(
     private val geminiStt = app.geminiSttEngine
     private val googleCloudStt = app.googleCloudSttEngine
 
+    val audioRecorderEngine: PcmWavRecorderEngine get() = recorder
+    val audioFfmpegEngine: FfmpegAudioEngine get() = ffmpeg
+    val audioSettingsStore: StudioSettingsStore get() = settingsStore
+
+    fun projectTempDir(): File = storage.getProjectDirs(projectId).temp.apply { mkdirs() }
+
     private val mainPlayer = CutSkippingAudioPlayer(application)
     private val takePreviewPlayer = CutSkippingAudioPlayer(application)
 
@@ -135,8 +159,8 @@ class WorkspaceViewModel(
     private val _selectedOverlayId = MutableStateFlow<String?>(null)
     private val _statusMessage = MutableStateFlow<String?>(null)
 
-    private val undoStack = ArrayDeque<RegionSnapshot>()
-    private val redoStack = ArrayDeque<RegionSnapshot>()
+    private val undoStack = ArrayDeque<WorkspaceUndoEntry>()
+    private val redoStack = ArrayDeque<WorkspaceUndoEntry>()
     private val _canUndo = MutableStateFlow(false)
     private val _canRedo = MutableStateFlow(false)
 
@@ -538,7 +562,7 @@ class WorkspaceViewModel(
             repo.saveParsedScript(projectId, cleaned, fileName, entities)
             _activeBlockIndex.value = resolveNearestSpokenIndex(entities, 0)
             _recorderTopView.value = RecorderTopView.SCRIPT
-            _statusMessage.value = ".md Director Script (${entities.size} blocks) ထည့်သွင်းပြီးပါပြီ။"
+            _statusMessage.value = "Director Script (${entities.size} blocks) ထည့်သွင်းပြီးပါပြီ။"
         }
     }
 
@@ -818,6 +842,217 @@ class WorkspaceViewModel(
         }
     }
 
+    // === IN-PLACE PUNCH-IN REPLACE WITH AUTO TIME-SHIFT (CUTS / LOCKS / STAGE 1 & 2 SRT) ===
+    fun commitPunchInReplace(
+        replaceStartSec: Double,
+        replaceEndSec: Double,
+        replacementFile: File,
+        replacementDurationSec: Double,
+        matchLevel: Boolean,
+        lightDenoise: Boolean
+    ) {
+        val st = uiState.value
+        val project = st.project ?: run {
+            runCatching { replacementFile.delete() }
+            return
+        }
+        val activeAsset = st.activeAudioAsset ?: run {
+            runCatching { replacementFile.delete() }
+            return
+        }
+        val srcFile = File(activeAsset.filePath)
+        if (!srcFile.exists()) {
+            runCatching { replacementFile.delete() }
+            return
+        }
+
+        val activeRole = if (activeAsset.role == AudioAssetRole.ENHANCED_MASTER) {
+            AudioAssetRole.ENHANCED_MASTER
+        } else {
+            AudioAssetRole.RAW_MASTER
+        }
+
+        val dirs = storage.getProjectDirs(projectId)
+        val safeTitle = storage.sanitizeProjectTitle(project.title)
+        val roleSuffix = if (activeRole == AudioAssetRole.ENHANCED_MASTER) "Enhanced" else "RawMaster"
+        val outFile = File(dirs.masters, "${safeTitle}_${roleSuffix}_pi_${System.currentTimeMillis()}.wav")
+
+        val oldSnapshot = WorkspaceUndoEntry.PunchInMaster(
+            role = activeRole,
+            filePath = activeAsset.filePath,
+            originalFileName = activeAsset.originalFileName,
+            durationSec = activeAsset.durationSec,
+            sampleRate = activeAsset.sampleRate,
+            bitDepth = activeAsset.bitDepth,
+            cuts = st.cutRegions,
+            locks = st.lockRegions,
+            stage1Cues = st.stage1Cues,
+            stage2Cues = st.stage2Cues
+        )
+
+        mainPlayer.pause()
+
+        AudioJobCoordinator.launchProtectedJob(
+            context = app,
+            title = "Punch-in Replace (18ms Crossfade)",
+            initialStatus = "Splicing & syncing timestamps...",
+            onCancelHook = { ffmpeg.cancelAll() }
+        ) { updateProgress ->
+            try {
+                val oldDur = ffmpeg.probeDurationSec(srcFile.absolutePath)
+                val res = ffmpeg.spliceReplaceSegment(
+                    sourceAudio = srcFile,
+                    replaceStartSec = replaceStartSec,
+                    replaceEndSec = replaceEndSec,
+                    replacementClip = replacementFile,
+                    outputFile = outFile,
+                    tempWorkDir = dirs.temp,
+                    crossfadeSec = 0.018,
+                    matchLevel = matchLevel,
+                    lightDenoise = lightDenoise
+                ) { p -> updateProgress(p * 0.85f, "Splicing replacement clip...") }
+
+                if (res.success && outFile.exists()) {
+                    val probe = ffmpeg.probeAudioInfo(outFile.absolutePath)
+                    val delta = if (probe.durationSec > 0.0 && oldDur > 0.0) {
+                        probe.durationSec - oldDur
+                    } else {
+                        replacementDurationSec - max(0.0, replaceEndSec - replaceStartSec)
+                    }
+
+                    val shiftedCuts = shiftCutRegions(oldSnapshot.cuts, replaceStartSec, replaceEndSec, delta)
+                    val shiftedLocks = shiftLockRegions(oldSnapshot.locks, replaceStartSec, replaceEndSec, delta)
+                    val shiftedStage1 = shiftTranscriptCues(oldSnapshot.stage1Cues, replaceStartSec, replaceEndSec, delta)
+                    val shiftedStage2 = shiftTranscriptCues(oldSnapshot.stage2Cues, replaceStartSec, replaceEndSec, delta)
+
+                    // Update undo stack before replacing DB pointers
+                    withContext(Dispatchers.Main) {
+                        undoStack.addLast(oldSnapshot)
+                        if (undoStack.size > 30) undoStack.removeFirst()
+                        redoStack.clear()
+                        updateUndoRedoFlags()
+                        mainPlayer.seekToSec(replaceStartSec)
+                        _selectionRange.value = null
+                    }
+
+                    repo.projectDao.updateLastPlayhead(projectId, replaceStartSec)
+                    repo.regionDao.replaceCutRegions(projectId, activeRole, shiftedCuts)
+
+                    val existingLocks = repo.regionDao.getLockRegions(projectId, activeRole)
+                    existingLocks.forEach { repo.regionDao.deleteLockRegionById(it.id) }
+                    shiftedLocks.forEach { repo.regionDao.upsertLockRegion(it) }
+
+                    if (oldSnapshot.stage1Cues.isNotEmpty()) {
+                        repo.replaceTranscriptCues(projectId, TranscriptStage.STAGE1_ROUGH, shiftedStage1)
+                    }
+                    if (oldSnapshot.stage2Cues.isNotEmpty()) {
+                        repo.replaceTranscriptCues(projectId, TranscriptStage.STAGE2_FINAL, shiftedStage2)
+                    }
+
+                    repo.registerLocalAudioAsset(
+                        projectId = projectId,
+                        role = activeRole,
+                        file = outFile,
+                        originalFileName = activeAsset.originalFileName,
+                        durationSec = probe.durationSec,
+                        sampleRate = probe.sampleRate,
+                        bitDepth = 16
+                    )
+                    updateProgress(1f, "Done")
+                } else {
+                    outFile.delete()
+                    withContext(Dispatchers.Main) {
+                        _statusMessage.value = "Punch-in Replace မအောင်မြင်ပါ။"
+                    }
+                }
+            } finally {
+                runCatching { if (replacementFile.exists()) replacementFile.delete() }
+            }
+        }
+    }
+
+    private fun shiftCutRegions(
+        cuts: List<CutRegionEntity>,
+        replaceStart: Double,
+        replaceEnd: Double,
+        delta: Double
+    ): List<CutRegionEntity> {
+        val out = mutableListOf<CutRegionEntity>()
+        for (cut in cuts) {
+            when {
+                cut.endSec <= replaceStart + 0.01 -> out.add(cut)
+                cut.startSec >= replaceEnd - 0.01 -> {
+                    val ns = max(0.0, cut.startSec + delta)
+                    val ne = max(ns + 0.04, cut.endSec + delta)
+                    out.add(cut.copy(startSec = ns, endSec = ne))
+                }
+                cut.startSec >= replaceStart && cut.endSec <= replaceEnd -> Unit
+                cut.startSec < replaceStart && cut.endSec <= replaceEnd -> {
+                    if (replaceStart - cut.startSec >= 0.04) out.add(cut.copy(endSec = replaceStart))
+                }
+                cut.startSec >= replaceStart && cut.endSec > replaceEnd -> {
+                    val repNewEnd = replaceEnd + delta
+                    val ne = cut.endSec + delta
+                    if (ne - repNewEnd >= 0.04) out.add(cut.copy(startSec = max(0.0, repNewEnd), endSec = max(0.04, ne)))
+                }
+                else -> {
+                    if (replaceStart - cut.startSec >= 0.04) out.add(cut.copy(endSec = replaceStart))
+                }
+            }
+        }
+        return out.sortedBy { it.startSec }
+    }
+
+    private fun shiftLockRegions(
+        locks: List<LockRegionEntity>,
+        replaceStart: Double,
+        replaceEnd: Double,
+        delta: Double
+    ): List<LockRegionEntity> {
+        return locks.mapNotNull { lock ->
+            when {
+                lock.endSec <= replaceStart + 0.01 -> lock
+                lock.startSec >= replaceEnd - 0.01 -> {
+                    val ns = max(0.0, lock.startSec + delta)
+                    lock.copy(startSec = ns, endSec = max(ns + 0.04, lock.endSec + delta))
+                }
+                lock.startSec >= replaceStart && lock.endSec <= replaceEnd -> null
+                else -> {
+                    val ne = max(lock.startSec + 0.04, lock.endSec + delta)
+                    lock.copy(endSec = ne)
+                }
+            }
+        }.sortedBy { it.startSec }
+    }
+
+    private fun shiftTranscriptCues(
+        cues: List<TranscriptCueEntity>,
+        replaceStart: Double,
+        replaceEnd: Double,
+        delta: Double
+    ): List<TranscriptCueEntity> {
+        return cues.map { cue ->
+            when {
+                cue.endSec <= replaceStart + 0.01 -> cue
+                cue.startSec >= replaceEnd - 0.01 -> {
+                    val ns = max(0.0, cue.startSec + delta)
+                    cue.copy(startSec = ns, endSec = max(ns + 0.1, cue.endSec + delta))
+                }
+                cue.startSec < replaceStart && cue.endSec > replaceEnd -> {
+                    cue.copy(endSec = max(cue.startSec + 0.1, cue.endSec + delta))
+                }
+                cue.startSec < replaceStart -> {
+                    val repNewEnd = replaceEnd + delta
+                    cue.copy(endSec = max(cue.startSec + 0.1, repNewEnd))
+                }
+                else -> {
+                    val ne = max(cue.startSec + 0.1, cue.endSec + delta)
+                    cue.copy(endSec = ne)
+                }
+            }
+        }.sortedBy { it.startSec }.mapIndexed { idx, c -> c.copy(orderIndex = idx) }
+    }
+
     fun scrubPlayhead(sec: Double) = mainPlayer.seekToSec(sec)
     fun toggleMainPlayPause() = mainPlayer.togglePlayPause()
     fun pauseMainPlayback() = mainPlayer.pause()
@@ -877,9 +1112,9 @@ class WorkspaceViewModel(
         scrubPlayhead(if (toEnd) sel.endSec else sel.startSec)
     }
 
-    private fun pushUndoSnapshot() {
+    private fun pushRegionUndoSnapshot() {
         val st = uiState.value
-        undoStack.addLast(RegionSnapshot(st.cutRegions, st.lockRegions))
+        undoStack.addLast(WorkspaceUndoEntry.Regions(st.cutRegions, st.lockRegions))
         if (undoStack.size > 30) undoStack.removeFirst()
         redoStack.clear()
         updateUndoRedoFlags()
@@ -892,42 +1127,113 @@ class WorkspaceViewModel(
 
     fun undoRegionEdit() {
         if (undoStack.isEmpty()) return
-        val role = uiState.value.project?.activeAssetRole ?: AudioAssetRole.RAW_MASTER
-        val current = RegionSnapshot(uiState.value.cutRegions, uiState.value.lockRegions)
+        val st = uiState.value
         val prev = undoStack.removeLast()
-        redoStack.addLast(current)
-        updateUndoRedoFlags()
-
-        viewModelScope.launch {
-            repo.regionDao.replaceCutRegions(projectId, role, prev.cuts)
-            val existingLocks = repo.regionDao.getLockRegions(projectId, role)
-            existingLocks.forEach { repo.regionDao.deleteLockRegionById(it.id) }
-            prev.locks.forEach { repo.regionDao.upsertLockRegion(it) }
+        when (prev) {
+            is WorkspaceUndoEntry.Regions -> {
+                val role = st.project?.activeAssetRole ?: AudioAssetRole.RAW_MASTER
+                redoStack.addLast(WorkspaceUndoEntry.Regions(st.cutRegions, st.lockRegions))
+                updateUndoRedoFlags()
+                viewModelScope.launch {
+                    repo.regionDao.replaceCutRegions(projectId, role, prev.cuts)
+                    val existingLocks = repo.regionDao.getLockRegions(projectId, role)
+                    existingLocks.forEach { repo.regionDao.deleteLockRegionById(it.id) }
+                    prev.locks.forEach { repo.regionDao.upsertLockRegion(it) }
+                }
+            }
+            is WorkspaceUndoEntry.PunchInMaster -> {
+                val activeAsset = st.activeAudioAsset
+                if (activeAsset != null) {
+                    redoStack.addLast(
+                        WorkspaceUndoEntry.PunchInMaster(
+                            role = prev.role,
+                            filePath = activeAsset.filePath,
+                            originalFileName = activeAsset.originalFileName,
+                            durationSec = activeAsset.durationSec,
+                            sampleRate = activeAsset.sampleRate,
+                            bitDepth = activeAsset.bitDepth,
+                            cuts = st.cutRegions,
+                            locks = st.lockRegions,
+                            stage1Cues = st.stage1Cues,
+                            stage2Cues = st.stage2Cues
+                        )
+                    )
+                }
+                updateUndoRedoFlags()
+                restorePunchInSnapshot(prev)
+            }
         }
     }
 
     fun redoRegionEdit() {
         if (redoStack.isEmpty()) return
-        val role = uiState.value.project?.activeAssetRole ?: AudioAssetRole.RAW_MASTER
-        val current = RegionSnapshot(uiState.value.cutRegions, uiState.value.lockRegions)
+        val st = uiState.value
         val next = redoStack.removeLast()
-        undoStack.addLast(current)
-        updateUndoRedoFlags()
-
-        viewModelScope.launch {
-            repo.regionDao.replaceCutRegions(projectId, role, next.cuts)
-            val existingLocks = repo.regionDao.getLockRegions(projectId, role)
-            existingLocks.forEach { repo.regionDao.deleteLockRegionById(it.id) }
-            next.locks.forEach { repo.regionDao.upsertLockRegion(it) }
+        when (next) {
+            is WorkspaceUndoEntry.Regions -> {
+                val role = st.project?.activeAssetRole ?: AudioAssetRole.RAW_MASTER
+                undoStack.addLast(WorkspaceUndoEntry.Regions(st.cutRegions, st.lockRegions))
+                updateUndoRedoFlags()
+                viewModelScope.launch {
+                    repo.regionDao.replaceCutRegions(projectId, role, next.cuts)
+                    val existingLocks = repo.regionDao.getLockRegions(projectId, role)
+                    existingLocks.forEach { repo.regionDao.deleteLockRegionById(it.id) }
+                    next.locks.forEach { repo.regionDao.upsertLockRegion(it) }
+                }
+            }
+            is WorkspaceUndoEntry.PunchInMaster -> {
+                val activeAsset = st.activeAudioAsset
+                if (activeAsset != null) {
+                    undoStack.addLast(
+                        WorkspaceUndoEntry.PunchInMaster(
+                            role = next.role,
+                            filePath = activeAsset.filePath,
+                            originalFileName = activeAsset.originalFileName,
+                            durationSec = activeAsset.durationSec,
+                            sampleRate = activeAsset.sampleRate,
+                            bitDepth = activeAsset.bitDepth,
+                            cuts = st.cutRegions,
+                            locks = st.lockRegions,
+                            stage1Cues = st.stage1Cues,
+                            stage2Cues = st.stage2Cues
+                        )
+                    )
+                }
+                updateUndoRedoFlags()
+                restorePunchInSnapshot(next)
+            }
         }
     }
 
-    // Silent visual-only feedback (no obstructive snackbar popup)
+    private fun restorePunchInSnapshot(snap: WorkspaceUndoEntry.PunchInMaster) {
+        val file = File(snap.filePath)
+        if (!file.exists()) return
+        viewModelScope.launch {
+            repo.regionDao.replaceCutRegions(projectId, snap.role, snap.cuts)
+            val existingLocks = repo.regionDao.getLockRegions(projectId, snap.role)
+            existingLocks.forEach { repo.regionDao.deleteLockRegionById(it.id) }
+            snap.locks.forEach { repo.regionDao.upsertLockRegion(it) }
+
+            repo.replaceTranscriptCues(projectId, TranscriptStage.STAGE1_ROUGH, snap.stage1Cues)
+            repo.replaceTranscriptCues(projectId, TranscriptStage.STAGE2_FINAL, snap.stage2Cues)
+
+            repo.registerLocalAudioAsset(
+                projectId = projectId,
+                role = snap.role,
+                file = file,
+                originalFileName = snap.originalFileName,
+                durationSec = snap.durationSec,
+                sampleRate = snap.sampleRate,
+                bitDepth = snap.bitDepth
+            )
+        }
+    }
+
     fun addCutFromSelection() {
         val sel = _selectionRange.value ?: return
         if (sel.endSec <= sel.startSec + 0.04) return
         val role = uiState.value.project?.activeAssetRole ?: AudioAssetRole.RAW_MASTER
-        pushUndoSnapshot()
+        pushRegionUndoSnapshot()
         viewModelScope.launch {
             repo.saveCutRegion(
                 CutRegionEntity(
@@ -943,12 +1249,11 @@ class WorkspaceViewModel(
         }
     }
 
-    // Silent visual-only feedback (no obstructive snackbar popup)
     fun addLockFromSelection() {
         val sel = _selectionRange.value ?: return
         if (sel.endSec <= sel.startSec + 0.04) return
         val role = uiState.value.project?.activeAssetRole ?: AudioAssetRole.RAW_MASTER
-        pushUndoSnapshot()
+        pushRegionUndoSnapshot()
         viewModelScope.launch {
             repo.saveLockRegion(
                 LockRegionEntity(
@@ -971,7 +1276,7 @@ class WorkspaceViewModel(
         val isLock = st.lockRegions.any { it.id == targetId }
         if (!isCut && !isLock) return
 
-        pushUndoSnapshot()
+        pushRegionUndoSnapshot()
         viewModelScope.launch {
             if (isCut) repo.regionDao.deleteCutRegionById(targetId)
             if (isLock) repo.regionDao.deleteLockRegionById(targetId)
@@ -981,7 +1286,7 @@ class WorkspaceViewModel(
 
     fun cutTranscriptCueRange(cue: TranscriptCueEntity) {
         val role = uiState.value.project?.activeAssetRole ?: AudioAssetRole.RAW_MASTER
-        pushUndoSnapshot()
+        pushRegionUndoSnapshot()
         viewModelScope.launch {
             repo.saveCutRegion(
                 CutRegionEntity(
@@ -1002,7 +1307,7 @@ class WorkspaceViewModel(
         val overlapping = st.cutRegions.firstOrNull {
             it.startSec <= cue.startSec + 0.15 && it.endSec >= cue.endSec - 0.15
         }
-        pushUndoSnapshot()
+        pushRegionUndoSnapshot()
         viewModelScope.launch {
             if (overlapping != null) {
                 repo.regionDao.deleteCutRegionById(overlapping.id)
@@ -1011,14 +1316,13 @@ class WorkspaceViewModel(
         }
     }
 
-    // Silent visual-only toggle on waveform (shows snackbar only on actual failure)
     fun toggleSilenceEdgeTrim() {
         val project = uiState.value.project ?: return
         val nextEnabled = !project.silenceEdgeEnabled
         val role = project.activeAssetRole
 
         if (!nextEnabled) {
-            pushUndoSnapshot()
+            pushRegionUndoSnapshot()
             viewModelScope.launch {
                 repo.regionDao.deleteCutRegionsBySource(projectId, role, CutRegionSource.AUTO_SILENCE)
                 repo.projectDao.updateSilenceConfig(
@@ -1035,7 +1339,7 @@ class WorkspaceViewModel(
         val activeFile = uiState.value.activeAudioAsset?.filePath?.let { File(it) }
         if (activeFile == null || !activeFile.exists()) return
 
-        pushUndoSnapshot()
+        pushRegionUndoSnapshot()
         AudioJobCoordinator.launchProtectedJob(
             context = app,
             title = "Silence-Edge Detect",
@@ -1108,6 +1412,7 @@ class WorkspaceViewModel(
         }
     }
 
+    // === GEMINI STT WITH 2-MIN AUTO-CHUNKING, COOLDOWN, FALLBACK & RESUME ===
     fun runStage1GeminiRoughStt() {
         val activeFile = uiState.value.activeAudioAsset?.filePath?.let { File(it) }
         if (activeFile == null || !activeFile.exists()) {
@@ -1120,7 +1425,7 @@ class WorkspaceViewModel(
         AudioJobCoordinator.launchProtectedJob(
             context = app,
             title = "Stage 1 Rough STT (Gemini)",
-            initialStatus = "Preparing audio...",
+            initialStatus = "Preparing audio chunks...",
             indeterminate = true
         ) { updateProgress ->
             val apiKey = vault.getGeminiApiKey()
@@ -1133,7 +1438,10 @@ class WorkspaceViewModel(
                 proxyUrl = proxyUrl,
                 languageCode = project.sttLanguageCode,
                 mode = GeminiSttMode.STAGE1_ROUGH,
-                tempDir = dirs.temp
+                tempDir = dirs.temp,
+                fallbackModels = settings.cachedGeminiModels,
+                targetChunkSec = 120.0,
+                chunkCooldownMs = 4500L
             ) { status -> updateProgress(0.5f, status) }
 
             res.onSuccess { cues ->
@@ -1181,7 +1489,7 @@ class WorkspaceViewModel(
             } else {
                 "Stage 2 SRT (Gemini)"
             },
-            initialStatus = "Starting transcription...",
+            initialStatus = "Preparing audio chunks...",
             indeterminate = true
         ) { updateProgress ->
             val res = if (provider == StudioSettings.STT_PROVIDER_GOOGLE_CLOUD) {
@@ -1203,7 +1511,10 @@ class WorkspaceViewModel(
                     proxyUrl = proxy,
                     languageCode = project.sttLanguageCode,
                     mode = GeminiSttMode.STAGE2_FINAL_SRT,
-                    tempDir = dirs.temp
+                    tempDir = dirs.temp,
+                    fallbackModels = settings.cachedGeminiModels,
+                    targetChunkSec = 120.0,
+                    chunkCooldownMs = 4500L
                 ) { status -> updateProgress(0.5f, status) }
             }
 
