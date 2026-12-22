@@ -94,9 +94,6 @@ fun Stage2SrtPanel(
     val playback by viewModel.playbackState.collectAsState()
     val listState = rememberLazyListState()
 
-    // 2-step interaction:
-    // - selectedCueId: highlights waveform centered at midpoint (read-only, handles hidden)
-    // - editingCueId: expands card into edit mode + unlocks waveform draggable handles
     var selectedCueId by remember { mutableStateOf<String?>(null) }
     var editingCueId by remember { mutableStateOf<String?>(null) }
     var showImportSrtDialog by remember { mutableStateOf(false) }
@@ -231,7 +228,7 @@ fun Stage2SrtPanel(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(24.dp),
+                            .padding(20.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -249,19 +246,34 @@ fun Stage2SrtPanel(
                             color = studio.txt2
                         )
                         Spacer(Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton(onClick = { showImportSrtDialog = true }) {
-                                Text("Import .SRT", maxLines = 1, softWrap = false)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showImportSrtDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = "Import .SRT",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Button(
                                 onClick = viewModel::runStage2SrtGeneration,
                                 enabled = state.activeAudioAsset != null,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(containerColor = studio.acc)
                             ) {
                                 Text(
                                     text = "Generate SRT",
                                     maxLines = 1,
                                     softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                     color = if (studio.isDark) Color(0xFF141B38) else Color.White
                                 )
                             }
@@ -288,7 +300,6 @@ fun Stage2SrtPanel(
                                 isAudioPlaying = playback.isPlaying,
                                 canMergeNext = idx < state.stage2Cues.lastIndex,
                                 onSelectCard = {
-                                    // Single tap selects & highlights centered on waveform without opening edit mode
                                     selectedCueId = cue.id
                                     if (editingCueId != null && editingCueId != cue.id) {
                                         editingCueId = null
@@ -366,7 +377,6 @@ fun Stage2SrtPanel(
                     )
                 }
 
-                // Draggable handles enabled ONLY when editingCueId != null; read-only highlight when minimized
                 InteractiveWaveformCanvas(
                     peakData = state.waveformPeaks,
                     playheadSec = playback.positionSec,
@@ -475,7 +485,8 @@ fun Stage2SrtPanel(
                     OutlinedButton(
                         onClick = {
                             showImportSrtDialog = false
-                            srtPicker.launch(arrayOf("text/*", "application/x-subrip", "application/octet-stream"))
+                            // Use */* so Android/HyperOS file managers never grey out .srt files
+                            srtPicker.launch(arrayOf("*/*"))
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -486,7 +497,7 @@ fun Stage2SrtPanel(
                     OutlinedTextField(
                         value = pastedSrt,
                         onValueChange = { pastedSrt = it },
-                        label = { Text("Or Paste .srt Text") },
+                        label = { Text("Or Paste .srt / Timestamped Text") },
                         minLines = 5,
                         maxLines = 8,
                         modifier = Modifier.fillMaxWidth()
@@ -614,15 +625,14 @@ private fun Stage2SubtitleCard(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Stable Header Row: Timestamp (weight 1f) + Crisp Non-Wrapping Action Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "#${index + 1} • ${SrtParserEngine.formatCompactTimestamp(cue.startSec)} → ${SrtParserEngine.formatCompactTimestamp(cue.endSec)}",
-                    style = StudioTextStyles.tabularTimestamp.copy(fontSize = 12.sp),
+                    text = "#${index + 1} • ${SrtParserEngine.formatExactTimestamp(cue.startSec)} → ${SrtParserEngine.formatExactTimestamp(cue.endSec)}",
+                    style = StudioTextStyles.tabularTimestamp.copy(fontSize = 11.5.sp),
                     color = if (highlighted) studio.acc else studio.txt2,
                     maxLines = 1,
                     softWrap = false,
@@ -729,7 +739,6 @@ private fun Stage2SubtitleCard(
 
             AnimatedVisibility(visible = isEditing) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // Keyboard-Safe Inline Audio Transport (always accessible while typing)
                     Surface(
                         color = studio.surf,
                         shape = RoundedCornerShape(12.dp),
@@ -804,7 +813,6 @@ private fun Stage2SubtitleCard(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // Non-wrapping Start & End ±0.5s Timestamp Nudgers
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -882,7 +890,7 @@ private fun TimestampNudgeGroup(
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Text(
-                text = "$label ${SrtParserEngine.formatCompactTimestamp(timeSec)}",
+                text = "$label ${SrtParserEngine.formatExactTimestamp(timeSec)}",
                 style = StudioTextStyles.tabularTimestamp.copy(fontSize = 11.sp),
                 color = studio.txt2,
                 maxLines = 1,
