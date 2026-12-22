@@ -71,6 +71,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tkr.voicestudio.core.engine.stt.SrtParserEngine
+import com.tkr.voicestudio.core.ui.audio.PunchInReplaceSheet
 import com.tkr.voicestudio.core.ui.theme.LocalStudioColors
 import com.tkr.voicestudio.core.ui.theme.StudioTextStyles
 import com.tkr.voicestudio.core.ui.waveform.InteractiveWaveformCanvas
@@ -81,7 +82,10 @@ import com.tkr.voicestudio.core.ui.waveform.WaveformSelectionRange
 import com.tkr.voicestudio.data.local.db.AudioAssetRole
 import com.tkr.voicestudio.data.local.db.TranscriptCueEntity
 import com.tkr.voicestudio.data.local.db.WorkspaceMode
+import java.io.File
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,6 +99,7 @@ fun Stage1AudioPanel(
     val listState = rememberLazyListState()
 
     var showSilenceSettingsSheet by remember { mutableStateOf(false) }
+    var punchInRange by remember { mutableStateOf<WaveformSelectionRange?>(null) }
 
     val importRawLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -121,6 +126,19 @@ fun Stage1AudioPanel(
     LaunchedEffect(activeCueIndex) {
         if (activeCueIndex >= 0 && activeCueIndex < state.stage1Cues.size) {
             listState.animateScrollToItem(index = activeCueIndex, scrollOffset = -60)
+        }
+    }
+
+    val openPunchInSheet = {
+        val asset = state.activeAudioAsset
+        if (asset != null) {
+            viewModel.pauseMainPlayback()
+            val dur = state.waveformPeaks?.durationSec ?: playback.durationSec
+            val pos = playback.positionSec
+            punchInRange = state.selectionRange ?: WaveformSelectionRange(
+                startSec = max(0.0, pos - 1.0),
+                endSec = min(max(dur, pos + 0.2), pos + 1.0)
+            )
         }
     }
 
@@ -169,6 +187,14 @@ fun Stage1AudioPanel(
                 enabled = state.activeAudioAsset != null,
                 label = { Text("Run Gemini", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(14.dp)) }
+            )
+
+            FilterChip(
+                selected = false,
+                onClick = openPunchInSheet,
+                enabled = state.activeAudioAsset != null,
+                label = { Text("Punch-in Replace", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                leadingIcon = { Icon(Icons.Rounded.Mic, null, modifier = Modifier.size(14.dp)) }
             )
 
             val silenceOn = state.project?.silenceEdgeEnabled == true
@@ -225,13 +251,6 @@ fun Stage1AudioPanel(
                 selected = false,
                 onClick = { importRawLauncher.launch(arrayOf("audio/*")) },
                 label = { Text("Import Raw", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
-            )
-
-            FilterChip(
-                selected = false,
-                onClick = { viewModel.switchMode(WorkspaceMode.RECORDER) },
-                label = { Text("Punch-in", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
-                leadingIcon = { Icon(Icons.Rounded.Mic, null, modifier = Modifier.size(14.dp)) }
             )
         }
 
@@ -299,7 +318,7 @@ fun Stage1AudioPanel(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "အောက်ဘက် Interactive Waveform တွင် တိုက်ရိုက် Cut/Lock လုပ်နိုင်သလို Run Gemini နှိပ်ပြီး စာသားနှင့် တွဲဖက်ဖြတ်တောက်နိုင်ပါသည်။",
+                                text = "Waveform ပေါ်တွင် In/Out ရွေးပြီး Cut, Lock သို့မဟုတ် Punch-in Replace တိုက်ရိုက်လုပ်နိုင်သလို Run Gemini နှိပ်ပြီး စာသားနှင့် တွဲဖက်ပြင်နိုင်ပါသည်။",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = studio.txt2
                             )
@@ -352,7 +371,7 @@ fun Stage1AudioPanel(
             }
         }
 
-        // === BOTTOM HALF: THUMB-ZONE INTERACTIVE WAVEFORM DECK (24dp top corners) ===
+        // === BOTTOM HALF: THUMB-ZONE INTERACTIVE WAVEFORM DECK ===
         Surface(
             color = studio.pill,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
@@ -404,11 +423,36 @@ fun Stage1AudioPanel(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(Icons.Rounded.DeleteOutline, null, tint = studio.cutRed, modifier = Modifier.size(14.dp))
-                                    Text("Remove Selected Region", style = MaterialTheme.typography.labelSmall, color = studio.cutRed)
+                                    Text("Remove Selected Region", style = MaterialTheme.typography.labelSmall, color = studio.cutRed, maxLines = 1, softWrap = false)
                                 }
                             }
                             SmallPrecisionChip("Cancel") { viewModel.selectOverlay(null) }
                         } else if (state.selectionRange != null) {
+                            Surface(
+                                onClick = openPunchInSheet,
+                                shape = RoundedCornerShape(999.dp),
+                                color = studio.acc
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Mic,
+                                        null,
+                                        tint = if (studio.isDark) Color(0xFF141B38) else Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Punch-in Replace",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (studio.isDark) Color(0xFF141B38) else Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                             SmallPrecisionChip("-0.5s") { viewModel.expandSelection(-0.5, 0.0) }
                             SmallIconPrecisionChip(Icons.Rounded.FirstPage) { viewModel.jumpToSelectionBoundary(false) }
                             SmallIconPrecisionChip(Icons.Rounded.LastPage) { viewModel.jumpToSelectionBoundary(true) }
@@ -418,7 +462,6 @@ fun Stage1AudioPanel(
                     }
                 }
 
-                // Interactive Zoomable Studio Waveform — auto-pauses immediately when touched
                 Box(modifier = Modifier.fillMaxWidth()) {
                     InteractiveWaveformCanvas(
                         peakData = state.waveformPeaks,
@@ -550,6 +593,32 @@ fun Stage1AudioPanel(
         }
     }
 
+    val activePunchRange = punchInRange
+    val activeAsset = state.activeAudioAsset
+    if (activePunchRange != null && activeAsset != null) {
+        PunchInReplaceSheet(
+            sourceAudioFile = File(activeAsset.filePath),
+            replaceStartSec = activePunchRange.startSec,
+            replaceEndSec = activePunchRange.endSec,
+            tempDir = viewModel.projectTempDir(),
+            recorderEngine = viewModel.audioRecorderEngine,
+            ffmpegEngine = viewModel.audioFfmpegEngine,
+            settingsStore = viewModel.audioSettingsStore,
+            onDismiss = { punchInRange = null },
+            onCommitReplace = { repFile, repDur, matchLevel, lightDenoise ->
+                viewModel.commitPunchInReplace(
+                    replaceStartSec = activePunchRange.startSec,
+                    replaceEndSec = activePunchRange.endSec,
+                    replacementFile = repFile,
+                    replacementDurationSec = repDur,
+                    matchLevel = matchLevel,
+                    lightDenoise = lightDenoise
+                )
+                punchInRange = null
+            }
+        )
+    }
+
     if (showSilenceSettingsSheet) {
         val project = state.project
         var db by remember(project?.silenceThresholdDb) { mutableFloatStateOf(project?.silenceThresholdDb ?: -35f) }
@@ -605,7 +674,7 @@ fun Stage1AudioPanel(
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Apply to Project")
+                    Text("Apply to Project", maxLines = 1, softWrap = false)
                 }
                 Spacer(Modifier.height(16.dp))
             }
