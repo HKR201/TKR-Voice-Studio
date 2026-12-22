@@ -356,7 +356,6 @@ class FfmpegAudioEngine {
         val prepRepFile = File(batchDir, "prep_rep.wav")
 
         try {
-            // Prepare replacement clip (optional light denoise + optional RMS level match)
             val repFilters = mutableListOf<String>()
             if (lightDenoise) {
                 repFilters.add("highpass=f=80")
@@ -382,9 +381,12 @@ class FfmpegAudioEngine {
             }
             repFilters.add("aformat=sample_rates=48000:channel_layouts=stereo")
             val prepCmd = "-y -i ${q(replacementClip.absolutePath)} -vn -af \"${repFilters.joinToString(",")}\" -ar 48000 -ac 2 -c:a pcm_s16le ${q(prepRepFile.absolutePath)}"
-            val prepRes = execute(prepCmd, prepRepFile.absolutePath, repDur) { p ->
-                onProgress?.invoke(p * 0.30f)
-            }
+            val prepRes = execute(
+                command = prepCmd,
+                expectedOutputPath = prepRepFile.absolutePath,
+                totalDurationSec = repDur,
+                onProgress = { p -> onProgress?.invoke(p * 0.30f) }
+            )
             if (!prepRes.success || !prepRepFile.exists()) return prepRes
 
             val codecArgs = codecArgsForFile(outputFile)
@@ -392,9 +394,12 @@ class FfmpegAudioEngine {
 
             if (!hasBefore && !hasAfter) {
                 val cmd = "-y -i ${q(prepRepFile.absolutePath)} -vn $codecArgs ${q(outputFile.absolutePath)}"
-                return execute(cmd, outputFile.absolutePath, estOutDur) { p ->
-                    onProgress?.invoke(0.30f + p * 0.70f)
-                }
+                return execute(
+                    command = cmd,
+                    expectedOutputPath = outputFile.absolutePath,
+                    totalDurationSec = estOutDur,
+                    onProgress = { p -> onProgress?.invoke(0.30f + p * 0.70f) }
+                )
             }
 
             if (hasBefore && !hasAfter) {
@@ -403,9 +408,12 @@ class FfmpegAudioEngine {
                     "[1:a]aformat=sample_rates=48000:channel_layouts=stereo[r];" +
                     "[b][r]acrossfade=d=${fmtSec(cf1)}:c1=tri:c2=tri[aout]"
                 val cmd = "-y -i ${q(sourceAudio.absolutePath)} -i ${q(prepRepFile.absolutePath)} -vn -filter_complex ${q(filter)} -map \"[aout]\" $codecArgs ${q(outputFile.absolutePath)}"
-                return execute(cmd, outputFile.absolutePath, estOutDur) { p ->
-                    onProgress?.invoke(0.30f + p * 0.70f)
-                }
+                return execute(
+                    command = cmd,
+                    expectedOutputPath = outputFile.absolutePath,
+                    totalDurationSec = estOutDur,
+                    onProgress = { p -> onProgress?.invoke(0.30f + p * 0.70f) }
+                )
             }
 
             if (!hasBefore && hasAfter) {
@@ -415,12 +423,14 @@ class FfmpegAudioEngine {
                     "[0:a]atrim=start=${fmtSec(e)}:end=${fmtSec(totalDur)},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo[a];" +
                     "[r][a]acrossfade=d=${fmtSec(cf2)}:c1=tri:c2=tri[aout]"
                 val cmd = "-y -i ${q(sourceAudio.absolutePath)} -i ${q(prepRepFile.absolutePath)} -vn -filter_complex ${q(filter)} -map \"[aout]\" $codecArgs ${q(outputFile.absolutePath)}"
-                return execute(cmd, outputFile.absolutePath, estOutDur) { p ->
-                    onProgress?.invoke(0.30f + p * 0.70f)
-                }
+                return execute(
+                    command = cmd,
+                    expectedOutputPath = outputFile.absolutePath,
+                    totalDurationSec = estOutDur,
+                    onProgress = { p -> onProgress?.invoke(0.30f + p * 0.70f) }
+                )
             }
 
-            // Middle 3-part splice using asplit=2 to avoid multi-read quirks on [0:a]
             val afterDur = max(0.04, totalDur - e)
             val cf1 = max(0.002, min(crossfadeSec, min(s, repDur) * 0.4))
             val cf2 = max(0.002, min(crossfadeSec, min(repDur, afterDur) * 0.4))
@@ -431,9 +441,12 @@ class FfmpegAudioEngine {
                 "[b][r]acrossfade=d=${fmtSec(cf1)}:c1=tri:c2=tri[br];" +
                 "[br][a]acrossfade=d=${fmtSec(cf2)}:c1=tri:c2=tri[aout]"
             val cmd = "-y -i ${q(sourceAudio.absolutePath)} -i ${q(prepRepFile.absolutePath)} -vn -filter_complex ${q(filter)} -map \"[aout]\" $codecArgs ${q(outputFile.absolutePath)}"
-            return execute(cmd, outputFile.absolutePath, estOutDur) { p ->
-                onProgress?.invoke(0.30f + p * 0.70f)
-            }
+            return execute(
+                command = cmd,
+                expectedOutputPath = outputFile.absolutePath,
+                totalDurationSec = estOutDur,
+                onProgress = { p -> onProgress?.invoke(0.30f + p * 0.70f) }
+            )
         } finally {
             batchDir.deleteRecursively()
         }
