@@ -21,10 +21,16 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -88,6 +94,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -866,8 +873,8 @@ private fun EmptyProjectsState(
 
 /**
  * New Voice Project Bottom Sheet opened by the detached + FAB.
- * Includes inline Recording Mic (MIC vs UNPROCESSED) & Gain Boost (0–24 dB) controls
- * replacing the old Director Cues hint, plus .json / .md script import.
+ * Compact, status-bar-safe layout with fixed header/footer, bounded inner scroll,
+ * inline Recording Mic (MIC vs UNPROCESSED) & Gain Boost (0–24 dB), and .json / .md script import.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -880,6 +887,14 @@ fun NewProjectBottomSheet(
     val app = LocalContext.current.applicationContext as TkrVoiceStudioApp
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val configuration = LocalConfiguration.current
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+    val bottomInset = maxOf(navBottom, imeBottom)
+    val maxBodyHeight = (configuration.screenHeightDp.dp - statusTop - bottomInset - 180.dp)
+        .coerceAtLeast(180.dp)
 
     var title by remember { mutableStateOf("") }
     var withScript by remember { mutableStateOf(true) }
@@ -913,169 +928,235 @@ fun NewProjectBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.statusBarsPadding(),
         sheetState = sheetState,
-        containerColor = studio.pill
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = studio.pill,
+        tonalElevation = 0.dp,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(studio.txt2.copy(alpha = 0.4f))
+                )
+            }
+        }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                .padding(horizontal = 20.dp)
         ) {
+            // Fixed Header
             Text(
                 text = "New Voice Project",
                 style = MaterialTheme.typography.titleLarge,
-                color = studio.txt
+                color = studio.txt,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
 
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = { Text("Project Title (Export နာမည်အဖြစ် သုံးမည်)") },
-                placeholder = { Text("ဥပမာ - That One Brick Ep 01") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Spacer(Modifier.height(10.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            // Bounded Scrollable Middle Body (fits naturally without scrolling on typical screens)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxBodyHeight)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                FilterChip(
-                    selected = withScript,
-                    onClick = { withScript = true },
-                    label = { Text("With Script", maxLines = 1, softWrap = false) },
-                    leadingIcon = { Icon(Icons.Rounded.Description, null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.weight(1f),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = studio.accContainer,
-                        selectedLabelColor = studio.acc
-                    )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Project Title", maxLines = 1, softWrap = false) },
+                    placeholder = {
+                        Text(
+                            text = "Export နာမည်အဖြစ် သုံးမည်",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                FilterChip(
-                    selected = !withScript,
-                    onClick = { withScript = false },
-                    label = { Text("No Script", maxLines = 1, softWrap = false) },
-                    leadingIcon = { Icon(Icons.Rounded.GraphicEq, null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.weight(1f),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = studio.accContainer,
-                        selectedLabelColor = studio.acc
-                    )
-                )
-            }
 
-            // Inline Recording Mic & Gain Boost controls (synced with Settings defaults)
-            Surface(
-                color = studio.surf,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, studio.out)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    FilterChip(
+                        selected = withScript,
+                        onClick = { withScript = true },
+                        label = { Text("With Script", maxLines = 1, softWrap = false) },
+                        leadingIcon = { Icon(Icons.Rounded.Description, null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.weight(1f),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = studio.accContainer,
+                            selectedLabelColor = studio.acc
+                        )
+                    )
+                    FilterChip(
+                        selected = !withScript,
+                        onClick = { withScript = false },
+                        label = { Text("No Script", maxLines = 1, softWrap = false) },
+                        leadingIcon = { Icon(Icons.Rounded.GraphicEq, null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.weight(1f),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = studio.accContainer,
+                            selectedLabelColor = studio.acc
+                        )
+                    )
+                }
+
+                // Compact Inline Recording Mic & Gain Boost controls
+                Surface(
+                    color = studio.surf,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, studio.out)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Prefer UNPROCESSED Mic",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = studio.txt,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (preferUnprocessed) {
+                                        "ON = Raw quiet mic"
+                                    } else {
+                                        "OFF = Standard MIC (loud)"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = studio.txt2,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Switch(
+                                checked = preferUnprocessed,
+                                onCheckedChange = { checked ->
+                                    preferUnprocessed = checked
+                                    scope.launch {
+                                        app.settingsStore.setRecordingDefaults(activeBitDepth, checked, micGainDb)
+                                    }
+                                }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Mic Input Gain Boost",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = studio.txt2,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = String.format(Locale.US, "+%.0f dB", micGainDb),
+                                style = StudioTextStyles.tabularTimestamp,
+                                color = studio.acc,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Slider(
+                            value = micGainDb,
+                            onValueChange = { micGainDb = it },
+                            onValueChangeFinished = {
+                                scope.launch {
+                                    app.settingsStore.setRecordingDefaults(activeBitDepth, preferUnprocessed, micGainDb)
+                                }
+                            },
+                            valueRange = 0f..24f,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(36.dp)
+                        )
+                    }
+                }
+
+                if (withScript) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Script (.json / .md)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = studio.txt2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                scriptPicker.launch(arrayOf("application/json", "text/*", "application/octet-stream"))
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text(
-                                text = "Prefer UNPROCESSED Mic",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = studio.txt
+                                text = "Import File",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false
                             )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = rawMarkdown,
+                        onValueChange = { rawMarkdown = it },
+                        label = { Text("Act JSON / Markdown Script", maxLines = 1, softWrap = false) },
+                        placeholder = {
                             Text(
-                                text = if (preferUnprocessed) {
-                                    "ON = Raw quiet mic (use Gain Boost)"
-                                } else {
-                                    "OFF = Standard MIC (loud)"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = studio.txt2,
+                                text = "{\"acts\": [...]} or # Act 1...",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        }
-                        Switch(
-                            checked = preferUnprocessed,
-                            onCheckedChange = { checked ->
-                                preferUnprocessed = checked
-                                scope.launch {
-                                    app.settingsStore.setRecordingDefaults(activeBitDepth, checked, micGainDb)
-                                }
-                            }
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Mic Input Gain Boost",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = studio.txt2
-                        )
-                        Text(
-                            text = String.format(Locale.US, "+%.0f dB", micGainDb),
-                            style = StudioTextStyles.tabularTimestamp,
-                            color = studio.acc
-                        )
-                    }
-                    Slider(
-                        value = micGainDb,
-                        onValueChange = { micGainDb = it },
-                        onValueChangeFinished = {
-                            scope.launch {
-                                app.settingsStore.setRecordingDefaults(activeBitDepth, preferUnprocessed, micGainDb)
-                            }
                         },
-                        valueRange = 0f..24f
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
 
-            if (withScript) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Script (.json / .md)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = studio.txt2,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            scriptPicker.launch(arrayOf("application/json", "text/*", "application/octet-stream"))
-                        },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Import File", maxLines = 1, softWrap = false)
-                    }
-                }
+            Spacer(Modifier.height(12.dp))
 
-                OutlinedTextField(
-                    value = rawMarkdown,
-                    onValueChange = { rawMarkdown = it },
-                    label = { Text("Paste Act JSON or Markdown Script") },
-                    placeholder = { Text("{\"acts\": [...]} or # Act 1\nမင်္ဂလာပါ [Pause]...") },
-                    minLines = 4,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
+            // Fixed Bottom CTA
             Button(
                 onClick = {
                     val safeTitle = title.trim().ifEmpty {
@@ -1096,20 +1177,27 @@ fun NewProjectBottomSheet(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp),
+                    .height(48.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = studio.acc)
             ) {
-                Icon(Icons.Rounded.Mic, null)
+                Icon(
+                    Icons.Rounded.Mic,
+                    null,
+                    tint = if (studio.isDark) Color(0xFF141B38) else Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "Start Recording",
                     style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    softWrap = false,
                     color = if (studio.isDark) Color(0xFF141B38) else Color.White
                 )
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
