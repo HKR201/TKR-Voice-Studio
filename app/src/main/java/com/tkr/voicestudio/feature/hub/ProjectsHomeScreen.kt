@@ -27,9 +27,11 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -67,10 +69,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,9 +88,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.tkr.voicestudio.TkrVoiceStudioApp
 import com.tkr.voicestudio.core.engine.stt.SrtParserEngine
 import com.tkr.voicestudio.core.ui.theme.LocalStudioColors
 import com.tkr.voicestudio.core.ui.theme.StudioTextStyles
@@ -93,6 +100,7 @@ import com.tkr.voicestudio.data.local.db.AudioAssetRole
 import com.tkr.voicestudio.data.local.db.ProjectEntity
 import com.tkr.voicestudio.data.local.db.ProjectStatus
 import com.tkr.voicestudio.data.local.db.WorkspaceMode
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -676,7 +684,6 @@ private fun CompletedProjectManageContent(
             }
         }
 
-        // A/B Switcher & Player
         if (hasRaw || hasEnhanced) {
             Surface(
                 color = studio.surf,
@@ -758,7 +765,6 @@ private fun CompletedProjectManageContent(
             }
         }
 
-        // Export to Download/TKR Voice Studio/<ProjectTitle>.*
         Text(
             text = "Export to Download/TKR Voice Studio/",
             style = MaterialTheme.typography.labelLarge,
@@ -860,7 +866,8 @@ private fun EmptyProjectsState(
 
 /**
  * New Voice Project Bottom Sheet opened by the detached + FAB.
- * Supports: Title + With .md Script (Import .md or Paste) / No Script (Live Meter) + Start Recording.
+ * Includes inline Recording Mic (MIC vs UNPROCESSED) & Gain Boost (0–24 dB) controls
+ * replacing the old Director Cues hint, plus .json / .md script import.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -870,6 +877,8 @@ fun NewProjectBottomSheet(
     onProjectCreated: (projectId: String) -> Unit
 ) {
     val studio = LocalStudioColors.current
+    val app = LocalContext.current.applicationContext as TkrVoiceStudioApp
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var title by remember { mutableStateOf("") }
@@ -877,7 +886,18 @@ fun NewProjectBottomSheet(
     var rawMarkdown by remember { mutableStateOf("") }
     var scriptFileName by remember { mutableStateOf("script.md") }
 
-    val mdPicker = rememberLauncherForActivityResult(
+    var activeBitDepth by remember { mutableStateOf(16) }
+    var preferUnprocessed by remember { mutableStateOf(false) }
+    var micGainDb by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(Unit) {
+        val snap = app.settingsStore.getSnapshot()
+        activeBitDepth = snap.recordingBitDepth
+        preferUnprocessed = snap.preferUnprocessedMic
+        micGainDb = snap.recordingGainDb
+    }
+
+    val scriptPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
@@ -899,8 +919,9 @@ fun NewProjectBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
                 text = "New Voice Project",
@@ -924,7 +945,7 @@ fun NewProjectBottomSheet(
                 FilterChip(
                     selected = withScript,
                     onClick = { withScript = true },
-                    label = { Text("With .md Script") },
+                    label = { Text("With Script", maxLines = 1, softWrap = false) },
                     leadingIcon = { Icon(Icons.Rounded.Description, null, modifier = Modifier.size(16.dp)) },
                     modifier = Modifier.weight(1f),
                     colors = FilterChipDefaults.filterChipColors(
@@ -935,7 +956,7 @@ fun NewProjectBottomSheet(
                 FilterChip(
                     selected = !withScript,
                     onClick = { withScript = false },
-                    label = { Text("No Script (Live Meter)") },
+                    label = { Text("No Script", maxLines = 1, softWrap = false) },
                     leadingIcon = { Icon(Icons.Rounded.GraphicEq, null, modifier = Modifier.size(16.dp)) },
                     modifier = Modifier.weight(1f),
                     colors = FilterChipDefaults.filterChipColors(
@@ -945,6 +966,81 @@ fun NewProjectBottomSheet(
                 )
             }
 
+            // Inline Recording Mic & Gain Boost controls (synced with Settings defaults)
+            Surface(
+                color = studio.surf,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, studio.out)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Prefer UNPROCESSED Mic",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = studio.txt
+                            )
+                            Text(
+                                text = if (preferUnprocessed) {
+                                    "ON = Raw quiet mic (use Gain Boost)"
+                                } else {
+                                    "OFF = Standard MIC (loud)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = studio.txt2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Switch(
+                            checked = preferUnprocessed,
+                            onCheckedChange = { checked ->
+                                preferUnprocessed = checked
+                                scope.launch {
+                                    app.settingsStore.setRecordingDefaults(activeBitDepth, checked, micGainDb)
+                                }
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Mic Input Gain Boost",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = studio.txt2
+                        )
+                        Text(
+                            text = String.format(Locale.US, "+%.0f dB", micGainDb),
+                            style = StudioTextStyles.tabularTimestamp,
+                            color = studio.acc
+                        )
+                    }
+                    Slider(
+                        value = micGainDb,
+                        onValueChange = { micGainDb = it },
+                        onValueChangeFinished = {
+                            scope.launch {
+                                app.settingsStore.setRecordingDefaults(activeBitDepth, preferUnprocessed, micGainDb)
+                            }
+                        },
+                        valueRange = 0f..24f
+                    )
+                }
+            }
+
             if (withScript) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -952,28 +1048,30 @@ fun NewProjectBottomSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Director Cues: [Pause], [Breath], **Emphasis**",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "Script (.json / .md)",
+                        style = MaterialTheme.typography.labelMedium,
                         color = studio.txt2,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedButton(
-                        onClick = { mdPicker.launch(arrayOf("text/*", "application/octet-stream")) },
+                        onClick = {
+                            scriptPicker.launch(arrayOf("application/json", "text/*", "application/octet-stream"))
+                        },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Import .md")
+                        Text("Import File", maxLines = 1, softWrap = false)
                     }
                 }
 
                 OutlinedTextField(
                     value = rawMarkdown,
                     onValueChange = { rawMarkdown = it },
-                    label = { Text("Paste or Import Markdown Script") },
-                    placeholder = { Text("# Intro\nမင်္ဂလာပါ [Pause] ဒီနေ့ပြောပြမှာက **အရမ်းစိတ်ဝင်စားဖို့ကောင်းတဲ့** အကြောင်းပါ [Breath]") },
+                    label = { Text("Paste Act JSON or Markdown Script") },
+                    placeholder = { Text("{\"acts\": [...]} or # Act 1\nမင်္ဂလာပါ [Pause]...") },
                     minLines = 4,
-                    maxLines = 7,
+                    maxLines = 6,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -983,14 +1081,17 @@ fun NewProjectBottomSheet(
                     val safeTitle = title.trim().ifEmpty {
                         "Voice_${SimpleDateFormat("MMdd_HHmm", Locale.US).format(Date())}"
                     }
-                    viewModel.createNewProject(
-                        title = safeTitle,
-                        withScript = withScript,
-                        rawMarkdown = rawMarkdown,
-                        scriptFileName = scriptFileName
-                    ) { createdId ->
-                        onDismiss()
-                        onProjectCreated(createdId)
+                    scope.launch {
+                        app.settingsStore.setRecordingDefaults(activeBitDepth, preferUnprocessed, micGainDb)
+                        viewModel.createNewProject(
+                            title = safeTitle,
+                            withScript = withScript,
+                            rawMarkdown = rawMarkdown,
+                            scriptFileName = scriptFileName
+                        ) { createdId ->
+                            onDismiss()
+                            onProjectCreated(createdId)
+                        }
                     }
                 },
                 modifier = Modifier
