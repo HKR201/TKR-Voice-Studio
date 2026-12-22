@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.coroutines.resume
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -50,6 +51,7 @@ class FfmpegAudioEngine {
         private const val MAX_DIRECT_ACROSSFADE_INPUTS = 24
         private val SILENCE_START_REGEX = Regex("""silence_start:\s*([0-9]+(?:\.[0-9]+)?)""")
         private val SILENCE_END_REGEX = Regex("""silence_end:\s*([0-9]+(?:\.[0-9]+)?)""")
+        private val MEAN_VOLUME_REGEX = Regex("""mean_volume:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*dB""")
     }
 
     suspend fun execute(
@@ -171,7 +173,6 @@ class FfmpegAudioEngine {
             return execute(cmd, outputWavFile.absolutePath, totalDur, onProgress)
         }
 
-        // >24 segments: 12ms afade in/out per segment + concat demuxer
         return concatLargeSegmentList(validInputs, outputWavFile, tempWorkDir, onProgress)
     }
 
@@ -210,18 +211,12 @@ class FfmpegAudioEngine {
                 currentStart = null
             }
         }
-        // Handle trailing silence up to end of file
         if (currentStart != null && totalDur > currentStart + 0.05) {
             ranges.add(AudioTimeRange(currentStart, totalDur))
         }
         return Result.success(ranges)
     }
 
-    /**
-     * Converts raw detected silences into unlocked cut regions:
-     * - Protects any intentional LockRegion (never cuts locked pauses)
-     * - Leaves keepGapSec breathing room at the edges so speech doesn't feel robotic
-     */
     fun computeUnlockedSilenceCuts(
         detectedSilences: List<AudioTimeRange>,
         lockRegions: List<AudioTimeRange>,
@@ -235,7 +230,6 @@ class FfmpegAudioEngine {
             val trimmedEnd = silence.endSec - halfGap
             if (trimmedEnd - trimmedStart < 0.06) continue
 
-            // Subtract all overlapping lock regions from [trimmedStart, trimmedEnd]
             var fragments = listOf(AudioTimeRange(trimmedStart, trimmedEnd))
             for (lock in lockRegions) {
                 val next = mutableListOf<AudioTimeRange>()
@@ -256,6 +250,259 @@ class FfmpegAudioEngine {
             out.addAll(fragments.filter { it.durationSec >= 0.06 })
         }
         return mergeOverlappingRanges(out)
+    }
+
+    // === 2B. SILENCE-AWARE SMART SPLIT FOR GEMINI AUTO-CHUNKING ===
+    fun computeSmartSplitPoints(
+        totalDurationSec: Double,
+        detectedSilences: List<AudioTimeRange>,
+        targetChunkSec: Double = 120.0,
+        searchWindowSec: Double = 22.0
+    ): List<AudioTimeRange> {
+        if (totalDurationSec <= 0.0) return emptyList()
+        if (totalDurationSec <= targetChunkSec + 25.0) {
+            return listOf(AudioTimeRange(0.0, totalDurationSec))
+        }
+
+        val out = mutableListOf<AudioTimeRange>()
+        var cursor = 0.0
+        while (totalDurationSec - cursor > targetChunkSec + 25.0) {
+            val ideal = cursor + targetChunkSec
+            val minSplit = max(cursor + 30.0, ideal - searchWindowSec)
+            val maxSplit = min(totalDurationSec - 20.0, ideal + searchWindowSec)
+
+            val bestSilence = detectedSilences
+                .map { range -> (range.startSec + range.endSec) / 2.0 to range.durationSec }
+                .filter { (mid, _) -> mid in minSplit..maxSplit }
+                .minByOrNull { (mid, dur) -> abs(mid - ideal) - min(6.0, dur * 4.0) }
+
+            val splitAt = bestSilence?.first ?: ideal
+            out.add(AudioTimeRange(cursor, splitAt))
+            cursor = splitAt
+        }
+        if (totalDurationSec > cursor + 0.1) {
+            out.add(AudioTimeRange(cursor, totalDurationSec))
+        }
+        return out
+    }
+
+    suspend fun extractChunkMp3(
+        sourceAudio: File,
+        startSec: Double,
+        endSec: Double,
+        outputMp3: File,
+        onProgress: ((Float) -> Unit)? = null
+    ): FfmpegRunResult {
+        outputMp3.parentFile?.mkdirs()
+        val safeStart = max(0.0, startSec)
+        val dur = max(0.1, endSec - safeStart)
+        val fastSeek = max(0.0, safeStart - 2.0)
+        val innerOffset = max(0.0, safeStart - fastSeek)
+        val cmd = "-y -ss ${fmtSec(fastSeek)} -i ${q(sourceAudio.absolutePath)} -ss ${fmtSec(innerOffset)} -t ${fmtSec(dur)} -vn -ac 1 -ar 16000 -c:a libmp3lame -b:a 32k ${q(outputMp3.absolutePath)}"
+        return execute(cmd, outputMp3.absolutePath, dur, onProgress)
+    }
+
+    // === 2C. MEAN VOLUME MEASUREMENT (FFmpeg volumedetect) ===
+    suspend fun measureMeanVolumeDb(
+        audioFile: File,
+        startSec: Double = 0.0,
+        endSec: Double = -1.0
+    ): Double? {
+        if (!audioFile.exists()) return null
+        val filter = if (endSec > startSec + 0.05) {
+            "atrim=start=${fmtSec(max(0.0, startSec))}:end=${fmtSec(endSec)},asetpts=PTS-STARTPTS,volumedetect"
+        } else {
+            "volumedetect"
+        }
+        val expectedDur = if (endSec > startSec + 0.05) endSec - startSec else 0.0
+        val cmd = "-i ${q(audioFile.absolutePath)} -af \"$filter\" -f null -"
+        val res = execute(cmd, "", expectedDur)
+        return MEAN_VOLUME_REGEX.find(res.logs)?.groupValues?.get(1)?.toDoubleOrNull()
+    }
+
+    // === 2D. IN-PLACE PUNCH-IN SPLICE & INSERT (SHARED BY STAGE 1 & UTILITIES) ===
+    suspend fun spliceReplaceSegment(
+        sourceAudio: File,
+        replaceStartSec: Double,
+        replaceEndSec: Double,
+        replacementClip: File,
+        outputFile: File,
+        tempWorkDir: File,
+        crossfadeSec: Double = 0.018,
+        matchLevel: Boolean = false,
+        lightDenoise: Boolean = false,
+        onProgress: ((Float) -> Unit)? = null
+    ): FfmpegRunResult {
+        if (!sourceAudio.exists()) {
+            return FfmpegRunResult(false, false, outputFile.absolutePath, "Source audio missing.", 0L)
+        }
+        if (!replacementClip.exists()) {
+            return FfmpegRunResult(false, false, outputFile.absolutePath, "Replacement clip missing.", 0L)
+        }
+
+        val totalDur = probeDurationSec(sourceAudio.absolutePath)
+        val repDur = probeDurationSec(replacementClip.absolutePath)
+        if (totalDur <= 0.0 || repDur <= 0.02) {
+            return FfmpegRunResult(false, false, outputFile.absolutePath, "Invalid audio durations.", 0L)
+        }
+
+        val s = replaceStartSec.coerceIn(0.0, totalDur)
+        val e = replaceEndSec.coerceIn(s, totalDur)
+        val hasBefore = s > 0.04
+        val hasAfter = (totalDur - e) > 0.04
+
+        outputFile.parentFile?.mkdirs()
+        val batchDir = File(tempWorkDir, "splice_${System.currentTimeMillis()}").apply { mkdirs() }
+        val prepRepFile = File(batchDir, "prep_rep.wav")
+
+        try {
+            // Prepare replacement clip (optional light denoise + optional RMS level match)
+            val repFilters = mutableListOf<String>()
+            if (lightDenoise) {
+                repFilters.add("highpass=f=80")
+                repFilters.add("afftdn=nf=-25")
+            }
+            if (matchLevel) {
+                val (refStart, refEnd) = when {
+                    s >= 1.0 -> max(0.0, s - 3.0) to s
+                    (totalDur - e) >= 1.0 -> e to min(totalDur, e + 3.0)
+                    else -> 0.0 to totalDur
+                }
+                val refDb = measureMeanVolumeDb(sourceAudio, refStart, refEnd)
+                val repDb = measureMeanVolumeDb(replacementClip)
+                if (refDb != null && repDb != null && refDb > -55.0 && repDb > -55.0) {
+                    val gainDb = (refDb - repDb).coerceIn(-16.0, 16.0)
+                    if (abs(gainDb) >= 0.4) {
+                        repFilters.add("volume=${fmtSec(gainDb)}dB")
+                        if (gainDb > 0.0) {
+                            repFilters.add("alimiter=limit=0.95")
+                        }
+                    }
+                }
+            }
+            repFilters.add("aformat=sample_rates=48000:channel_layouts=stereo")
+            val prepCmd = "-y -i ${q(replacementClip.absolutePath)} -vn -af \"${repFilters.joinToString(",")}\" -ar 48000 -ac 2 -c:a pcm_s16le ${q(prepRepFile.absolutePath)}"
+            val prepRes = execute(prepCmd, prepRepFile.absolutePath, repDur) { p ->
+                onProgress?.invoke(p * 0.30f)
+            }
+            if (!prepRes.success || !prepRepFile.exists()) return prepRes
+
+            val codecArgs = codecArgsForFile(outputFile)
+            val estOutDur = max(0.1, s + repDur + max(0.0, totalDur - e))
+
+            if (!hasBefore && !hasAfter) {
+                val cmd = "-y -i ${q(prepRepFile.absolutePath)} -vn $codecArgs ${q(outputFile.absolutePath)}"
+                return execute(cmd, outputFile.absolutePath, estOutDur) { p ->
+                    onProgress?.invoke(0.30f + p * 0.70f)
+                }
+            }
+
+            if (hasBefore && !hasAfter) {
+                val cf1 = max(0.002, min(crossfadeSec, min(s, repDur) * 0.4))
+                val filter = "[0:a]atrim=start=0:end=${fmtSec(s)},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo[b];" +
+                    "[1:a]aformat=sample_rates=48000:channel_layouts=stereo[r];" +
+                    "[b][r]acrossfade=d=${fmtSec(cf1)}:c1=tri:c2=tri[aout]"
+                val cmd = "-y -i ${q(sourceAudio.absolutePath)} -i ${q(prepRepFile.absolutePath)} -vn -filter_complex ${q(filter)} -map \"[aout]\" $codecArgs ${q(outputFile.absolutePath)}"
+                return execute(cmd, outputFile.absolutePath, estOutDur) { p ->
+                    onProgress?.invoke(0.30f + p * 0.70f)
+                }
+            }
+
+            if (!hasBefore && hasAfter) {
+                val afterDur = max(0.04, totalDur - e)
+                val cf2 = max(0.002, min(crossfadeSec, min(repDur, afterDur) * 0.4))
+                val filter = "[1:a]aformat=sample_rates=48000:channel_layouts=stereo[r];" +
+                    "[0:a]atrim=start=${fmtSec(e)}:end=${fmtSec(totalDur)},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo[a];" +
+                    "[r][a]acrossfade=d=${fmtSec(cf2)}:c1=tri:c2=tri[aout]"
+                val cmd = "-y -i ${q(sourceAudio.absolutePath)} -i ${q(prepRepFile.absolutePath)} -vn -filter_complex ${q(filter)} -map \"[aout]\" $codecArgs ${q(outputFile.absolutePath)}"
+                return execute(cmd, outputFile.absolutePath, estOutDur) { p ->
+                    onProgress?.invoke(0.30f + p * 0.70f)
+                }
+            }
+
+            // Middle 3-part splice using asplit=2 to avoid multi-read quirks on [0:a]
+            val afterDur = max(0.04, totalDur - e)
+            val cf1 = max(0.002, min(crossfadeSec, min(s, repDur) * 0.4))
+            val cf2 = max(0.002, min(crossfadeSec, min(repDur, afterDur) * 0.4))
+            val filter = "[0:a]asplit=2[src1][src2];" +
+                "[src1]atrim=start=0:end=${fmtSec(s)},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo[b];" +
+                "[src2]atrim=start=${fmtSec(e)}:end=${fmtSec(totalDur)},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo[a];" +
+                "[1:a]aformat=sample_rates=48000:channel_layouts=stereo[r];" +
+                "[b][r]acrossfade=d=${fmtSec(cf1)}:c1=tri:c2=tri[br];" +
+                "[br][a]acrossfade=d=${fmtSec(cf2)}:c1=tri:c2=tri[aout]"
+            val cmd = "-y -i ${q(sourceAudio.absolutePath)} -i ${q(prepRepFile.absolutePath)} -vn -filter_complex ${q(filter)} -map \"[aout]\" $codecArgs ${q(outputFile.absolutePath)}"
+            return execute(cmd, outputFile.absolutePath, estOutDur) { p ->
+                onProgress?.invoke(0.30f + p * 0.70f)
+            }
+        } finally {
+            batchDir.deleteRecursively()
+        }
+    }
+
+    suspend fun insertClipAt(
+        sourceAudio: File,
+        insertAtSec: Double,
+        insertedClip: File,
+        outputFile: File,
+        tempWorkDir: File,
+        crossfadeSec: Double = CROSSFADE_SEC,
+        onProgress: ((Float) -> Unit)? = null
+    ): FfmpegRunResult {
+        val totalDur = probeDurationSec(sourceAudio.absolutePath)
+        val safePos = insertAtSec.coerceIn(0.0, totalDur)
+        return spliceReplaceSegment(
+            sourceAudio = sourceAudio,
+            replaceStartSec = safePos,
+            replaceEndSec = safePos,
+            replacementClip = insertedClip,
+            outputFile = outputFile,
+            tempWorkDir = tempWorkDir,
+            crossfadeSec = crossfadeSec,
+            matchLevel = false,
+            lightDenoise = false,
+            onProgress = onProgress
+        )
+    }
+
+    suspend fun buildPunchInPreviewClip(
+        sourceAudio: File,
+        replaceStartSec: Double,
+        replaceEndSec: Double,
+        replacementClip: File,
+        previewOutFile: File,
+        tempWorkDir: File,
+        contextSec: Double = 2.0,
+        crossfadeSec: Double = 0.018,
+        matchLevel: Boolean = false,
+        lightDenoise: Boolean = false
+    ): FfmpegRunResult {
+        val totalDur = probeDurationSec(sourceAudio.absolutePath)
+        if (totalDur <= 0.0) {
+            return FfmpegRunResult(false, false, previewOutFile.absolutePath, "Invalid source duration.", 0L)
+        }
+        val winStart = max(0.0, replaceStartSec - contextSec)
+        val winEnd = min(totalDur, replaceEndSec + contextSec)
+        val batchDir = File(tempWorkDir, "p_prev_${System.currentTimeMillis()}").apply { mkdirs() }
+        val sliceFile = File(batchDir, "slice.wav")
+
+        try {
+            val sliceRes = quickTrim(sourceAudio, sliceFile, winStart, winEnd)
+            if (!sliceRes.success || !sliceFile.exists()) return sliceRes
+
+            return spliceReplaceSegment(
+                sourceAudio = sliceFile,
+                replaceStartSec = max(0.0, replaceStartSec - winStart),
+                replaceEndSec = max(0.0, replaceEndSec - winStart),
+                replacementClip = replacementClip,
+                outputFile = previewOutFile,
+                tempWorkDir = batchDir,
+                crossfadeSec = crossfadeSec,
+                matchLevel = matchLevel,
+                lightDenoise = lightDenoise
+            )
+        } finally {
+            batchDir.deleteRecursively()
+        }
     }
 
     // === 3. RENDER NON-DESTRUCTIVE CUTS + SILENCE-EDGE TRIMS ===
@@ -290,7 +537,7 @@ class FfmpegAudioEngine {
         val codecArgs = if (exportAsMp3) {
             "-ar 48000 -ac 2 -c:a libmp3lame -b:a 192k"
         } else {
-            "-ar 48000 -ac 2 -c:a pcm_s16le"
+            codecArgsForFile(outputFile)
         }
 
         val keptDur = keptSegments.sumOf { it.durationSec }
@@ -322,7 +569,6 @@ class FfmpegAudioEngine {
             return execute(cmd, outputFile.absolutePath, keptDur, onProgress)
         }
 
-        // >24 kept segments: render each faded segment to temp WAV then concat
         val batchDir = File(tempWorkDir, "cut_render_${System.currentTimeMillis()}").apply { mkdirs() }
         val segFiles = mutableListOf<File>()
         try {
@@ -387,9 +633,8 @@ class FfmpegAudioEngine {
         val safeStart = max(0.0, startSec)
         val safeEnd = max(safeStart + 0.05, endSec)
         val dur = safeEnd - safeStart
-        val isMp3 = outputFile.extension.equals("mp3", ignoreCase = true)
-        val codec = if (isMp3) "-c:a libmp3lame -b:a 192k" else "-c:a pcm_s16le"
-        val cmd = "-y -i ${q(inputFile.absolutePath)} -vn -af \"atrim=start=${fmtSec(safeStart)}:end=${fmtSec(safeEnd)},asetpts=PTS-STARTPTS\" -ar 48000 -ac 2 $codec ${q(outputFile.absolutePath)}"
+        val codec = codecArgsForFile(outputFile)
+        val cmd = "-y -i ${q(inputFile.absolutePath)} -vn -af \"atrim=start=${fmtSec(safeStart)}:end=${fmtSec(safeEnd)},asetpts=PTS-STARTPTS\" $codec ${q(outputFile.absolutePath)}"
         return execute(cmd, outputFile.absolutePath, dur, onProgress)
     }
 
@@ -417,11 +662,7 @@ class FfmpegAudioEngine {
     ): FfmpegRunResult {
         outputFile.parentFile?.mkdirs()
         val dur = probeDurationSec(inputFile.absolutePath)
-        val codecArgs = if (outputFile.extension.equals("mp3", ignoreCase = true)) {
-            "-ar 48000 -ac 2 -c:a libmp3lame -b:a 192k"
-        } else {
-            "-ar 48000 -ac 2 -c:a pcm_s16le"
-        }
+        val codecArgs = codecArgsForFile(outputFile)
         val cmd = "-y -i ${q(inputFile.absolutePath)} -vn -af \"highpass=f=80,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11\" $codecArgs ${q(outputFile.absolutePath)}"
         return execute(cmd, outputFile.absolutePath, dur, onProgress)
     }
@@ -498,6 +739,12 @@ class FfmpegAudioEngine {
             kept.add(AudioTimeRange(cursor, totalDurationSec))
         }
         return kept
+    }
+
+    private fun codecArgsForFile(file: File): String = when (file.extension.lowercase(Locale.US)) {
+        "mp3" -> "-ar 48000 -ac 2 -c:a libmp3lame -b:a 192k"
+        "m4a", "aac" -> "-ar 48000 -ac 2 -c:a aac -b:a 192k"
+        else -> "-ar 48000 -ac 2 -c:a pcm_s16le"
     }
 
     private fun fmtSec(sec: Double): String = String.format(Locale.US, "%.3f", sec)
